@@ -1,0 +1,221 @@
+# MOG AI — Proje Durumu
+
+Son güncelleme: 28.11.2026
+Sürüm: 3.0.0 (web + yerel servis) · masaüstü köprüsü v3.0.0 · yayın hattı v3.1
+
+## 3.1 güncellemesi — Windows dağıtımı, gerçek ses spektrumu
+
+### EXE, GitHub Releases ve Render
+- [x] NSIS çıktı adı sabit **MOG-AI-Setup.exe** (x64, tek kullanıcı, masaüstü/Başlat kısayolu, `runAfterFinish`).
+- [x] GitHub Actions: Node 22 → `npm ci && npm run build` → `desktop npm install` → `electron-builder --win nsis` → boyut ve SHA-256 doğrulaması → artifact + **GitHub Release** (`desktop/package.json` sürümüyle etiket).
+- [x] `MOG_GITHUB_REPO=<owner>/<repo>` ile Render `.../releases/latest/download/MOG-AI-Setup.exe` adresini otomatik türetir; `MOG_EXE_URL` alternatifi korunur.
+- [x] `/download/windows` ve `/api/version` **dosyanın gerçekten var olduğunu** doğrular (HEAD / 1-byte Range). Eksikse açıklayıcı 503; sahte bağlantı yok.
+- [x] `MOG_GITHUB_REPO` boşsa ve `MOG_EXE_URL` yoksa UI "kurulum bağlı değil" der.
+- [x] `.gitignore` (node_modules, dist, release, .env, secrets, db, log, OS) ve `.env.example` (PORT, MOG_EXE_URL, MOG_GITHUB_REPO, MOG_RELEASES_URL, VITE fallback, MOG_LOCAL_PORT, MOG_ALLOWED_ORIGINS).
+- [x] `render.yaml`: Node web service, `npm ci && npm run build`, `node server/web-server.mjs`, `/healthz`, PORT otomatik.
+- [x] Render sunucusu Node testi: geçerli asset → 200 doğrulama + 302; eksik asset → 503; env yok → 503; `/api/unknown` → 404; `..` yolu → 403.
+- [ ] Gerçek GitHub push ve Render deploy (hesap gerektirir).
+- [ ] Gerçek Windows runner'da EXE üretimi (workflow hazır; bu sandbox Linux).
+
+### Ses ve görsel efektler
+- [x] `SpectrumBands` modeli: 24 log-spaced bin + low/mid/high + level + word pulse + source.
+- [x] Mikrofon: 1024 FFT, gerçek `getByteFrequencyData` → küre halkası, parçacık titreşimi, filament ve flux.
+- [x] MOG konuşurken gerçek TTS sesi `MediaElementAudioSourceNode` + `AnalyserNode` ile çözümlenir (Edge/ElevenLabs MP3).
+- [x] Sistem TTS'inde `onboundary` kelime zamanlaması gerçek darbe üretir (ses dalgası görselleştirmesi).
+- [x] Dinleme → düşünme → konuşma geçişleri yumuşatıldı; düşünmede ters dönen segmentli HUD yayları, konuşmada pulse yayları.
+- [x] Enerji küresine spektrum yüzüğü + aynalı dalga yayı eklendi; performans modu parçacık/nöral ağı azaltır.
+- [x] Edge nöral seste `rate`/`pitch` UI değerleri SSML'e eşlendi (tok erkek, daha yavaş/tok ton).
+- [x] Chrome bağlamsal ifade ipuçları (`SpeechRecognitionPhrase`) MOG ve uygulama adları için eklendi; desteklemeyen motorlarda `phrases-not-supported` sessizce yutulur.
+- [x] Windows'ta varsayılan TTS motoru Edge Neural; tarayıcıda kurulu en iyi sistem sesi.
+- [x] `npm ci && npm run build`, `npx tsc --noEmit` ve tüm Node `--check` testleri temiz; Playwright ile canlı dinleme/panel/indirme modalı ve gerçek CPU/RAM doğrulandı.
+- [x] SSE, jetonu URL yerine `X-MOG-Token` başlığıyla taşır; yerel indeks değişiklikleri UI'ye canlı yayınlanır.
+- [x] Windows `.ico` uygulama simgesi (16–256 px) üretildi ve NSIS yapılandırmasına bağlandı.
+- [x] `.gitignore`, `.env.example`, `render.yaml`, GitHub Actions ve `electron-builder.yml` YAML/ignore testlerinden geçti; depoda gerçek API anahtarı bulunmuyor.
+- [x] Installer çözümleme testi: geçerli asset → 302, eksik asset → 503, env yok → 503; `/healthz` ağ beklemez.
+- [ ] Gerçek GitHub Actions Windows build çıktısı ve imzalama bu ortamda üretilemez.
+
+### Açık kalanlar
+- Gerçek Windows mikrofonu, Chrome Web Speech bulut motoru ve Edge Neural servisi bu ortamda test edilemez.
+- İmzalı EXE ve SmartScreen itibarı kullanıcı sertifikası gerektirir.
+- Arka plan ses penceresi tarayıcı sekmesiyle aynı anda kullanılmamalı (çift mikrofon oturumu).
+
+## 3.0 güncellemesi — Render yayını, EXE indirme, tarayıcı + loopback servis
+
+### Yayınlama ve dağıtım
+- [x] `render.yaml` (Node web service): `npm ci && npm run build` → `node server/web-server.mjs`, `/healthz`.
+- [x] `server/web-server.mjs`: tek dosyalık UI, CSP ve güvenlik başlıkları, `/api/version`.
+- [x] `MOG_EXE_URL` tanımlıysa `/download/windows` gerçek EXE'ye 302; tanımlı değilse **sahte dosya üretmeden** dürüst 503 ve sürümler bağlantısı.
+- [x] Sağ üstte **Windows** indirme düğmesi, boş sohbet ekranında indirme kartı, Ayarlar'da indirme CTA'sı ve indirme modalı (masaüstünde "zaten çalışıyor" durumu).
+- [x] GitHub Actions: Windows runner → NSIS EXE artifact; tag'de GitHub Release'e otomatik ekleme. `MOG_EXE_URL` bu asset URL'sine bağlanır.
+- [ ] Gerçek Render hesabında deploy ve gerçek EXE asset URL'siyle indirme testi (hesap/anahtar bu ortamda yok).
+
+### Yerel servis ve masaüstü
+- [x] `desktop/local-server.cjs`: 127.0.0.1'e bağlı HTTP servisi, UI'yi sunar; jetonu servis edilen HTML'e enjekte eder, `/api/token` ağdan jeton vermez.
+- [x] Her çalışmada rastgele jeton; `/api/health` dışında `X-MOG-Token` zorunlu. Jeton yalnızca yerel HTML'e enjekte edilir; URL'de görünmez. Farklı Origin ve cross-site istekler reddedilir. CORS verilmez. Host doğrulaması.
+- [x] AI SSE proxy: https/loopback http dışı, kullanıcı adı/parola içeren URL, özel ağ ve yönlendirmeler reddedilir. Yerel mock sağlayıcıyla parça parça akış test edildi.
+- [x] Gerçek sistem telemetrisi, uygulama açma, ses, klasör açma, Edge TTS, SQLite hafıza, secret kasası, dosya indeksi aynı servis üzerinden.
+- [x] Electron açılışta varsayılan tarayıcıyı yerel URL ile açar (jeton HTML'e enjekte edilir, URL'de taşınmaz); yerel pencere yalnızca yedek.
+- [x] Tepsi: MOG'u aç, mikrofon aç/kapat, arka plan sesli dinleme, otomatik başlatma, her zaman üstte, ayarlar, çıkış. Tek örnek kilidi.
+- [x] Arka plan ses penceresi: gizli BrowserWindow, mikrofon izni yalnızca yerel kökene, `backgroundThrottling:false`.
+- [x] Sağ panel kapat/aç (üst düğme + `Ctrl+B`) ve tercih kalıcılığı; kapalıyken MOG rayında mikrofon/servis durumu.
+- [x] Anlık konuşma metni: interim sonuç hem sohbet girişinde hem enerji küresi altında gösterilir.
+- [x] Türkçe normalizasyon: uyandırma varyantları + sık uygulama adları + "aç/aş" düzeltmeleri; TTS için sayı/birim/kısaltma okunuşları.
+- [ ] Windows'ta gerçek tarayıcı + mikrofon + EXE saha testi; bu Linux sandbox'ta gerçek mikrofon/Windows API yok.
+- [ ] Uzun süreli arka plan dinleme dayanıklılığı (Chrome Web Speech servis kesintileri).
+
+## 2.7 güncellemesi — Türkçe ses algılama, yerel indeks ve Windows entegrasyonu
+
+### 1. Ses algılama ve aktivasyon
+- [x] Türkçe uyandırma normalizasyonu: aksan/ı/i dönüşümü, noktalama temizliği, `mok/mag/mug/moc/moh/möğ/mogaç` gibi yaygın tanıma hataları, “hey/merhaba MOG” önekleri, yapışık komut (`mogaç` → `aç`).
+- [x] Kısmi (interim) tanımada uyandırma: final sonucu beklemeden oturum açılır; kısa onay çınlaması.
+- [x] Butonsuz eller serbest başlatma (varsayılan açık): izinliyse açılışta otomatik dinler. Manuel kapatma sonrası kendiliğinden tekrar açılmaz.
+- [x] Oturum 300 saniye hareketsizliğe kadar sürer; konuşma boyunca uyandırma sözcüğü gerekmez.
+- [x] Ortam gürültüsü kalibrasyonu (0,7 sn), `max(taban, gürültü×1.9)` konuşma eşiği, ayarlanabilir hassasiyet ve canlı seviye/eşik metresi.
+- [x] Yankı önleme / gürültü bastırma ve auto gain ayarları; kendi çıktısıyla kelime örtüşmesi yüksek tanımalar komut sayılmaz. “dur/sus/kes” ve doğal barge-in korunuyor.
+- [x] Türkçe konuşmada sık görülen “aç → aş/as” hatası açık komutlarda düzeltilir.
+- [ ] Gerçek Türkçe mikrofonla saha testi ve tanıma motoru doğruluğunun ölçülmesi (bu ortamda mikrofon yok).
+- [ ] Electron'da Web Speech servisinin kısıtlı olması nedeniyle yerel Whisper köprüsü hâlâ yol haritasında.
+
+### 2. Yerel dosya indeksi ve bilgisayar kontrolü
+- [x] `desktop/indexer.cjs`: yalnızca meta veri (ad, yol, tür, uzantı). **Dosya içeriği hiç okunmaz.**
+- [x] İzinli kök yönetimi: varsayılan kullanıcı klasörleri önerilir; Ayarlar'dan klasör seçici veya mutlak yol ile ekleme/kaldırma.
+- [x] Değiştirilemez güvenlik dışlamaları: Windows, System32, Program Files, ProgramData, AppData, `.ssh`, `.git`, `.svn`, `node_modules`, `secrets/credentials/passwords`, `id_rsa`, `.env`, `*.pem/key/pfx/kdbx`, tarayıcı çerez/şifre depoları, `wallet.dat`.
+- [x] Tarama sınırları: derinlik 16, 90 sn, yapılandırılabilir maksimum dosya (2.000–60.000; varsayılan 20.000). İptal edilebilir.
+- [x] `fs.watch` recursive ile izinli köklerde yeni/silinen/yeniden adlandırılan dosyalar ~0,9 sn içinde otomatik indekse eklenir/çıkarılır.
+- [x] Dosya adı/yol üzerinde Türkçe normalizasyonlu skorlu arama; tür filtresi (`file:`, `folder:`, `app:`).
+- [x] Sesli komutlar: “rapor.pdf dosyasını aç”, “projeler klasörünü aç”, “bütçe nerede”, “dosya ara: sunum”, “indeksi tara”. Çoklu eşleşmede Dosyalar modülüne yönlendirir.
+- [x] Açma/gösterme `shell.openPath` / `shell.showItemInFolder`; izinli kök dışındaki yollar reddedilir.
+- [x] **Silme** (geri dönüşüm kutusuna) ve **taşıma** yalnızca onay modalından sonra. Sembolik bağlantı, hassas ad, kök klasörün kendisi ve kök dışı hedef reddedilir.
+- [x] İndeks diske `userData/mog-local-index.json` olarak atomik yazılır; uygulama yeniden açıldığında yüklenir.
+- [x] Hiçbir dosya yolu, dosya adı veya içerik harici bir API'ye gönderilmez.
+- [x] Yerel Node testi: hassas dosyalar (id_rsa, .env, node_modules) indekse girmedi; klasörler indekslendi; arama/taşıma/kök dışı reddetme/otomatik izleme/persist doğrulandı.
+- [ ] Gerçek Windows profilinde milyonlarca dosyayla performans ölçümü (v3.0'da da açık).
+- [ ] Özel disk kökü (`D:\`) seçiminin Windows'ta saha doğrulaması.
+
+### 3. Windows uygulaması
+- [x] Tek örnek kilidi, tepsi, masaüstü/Başlat menüsü kısayolları (NSIS), tepside çalışma, `--hidden` ile açılışta gizli başlatma.
+- [x] **Windows açılışında başlat:** Ayarlar ve tepsi menüsünde; `app.setLoginItemSettings({ openAtLogin, openAsHidden, args:["--hidden"] })`.
+- [x] Pencere gizliyken sesli aktivasyon: `backgroundThrottling:false`; mikrofon düğmesi/`Ctrl+Shift+M` ile kapatılabilir.
+- [x] GitHub Actions Windows runner + NSIS workflow (`.github/workflows/build-windows.yml`) ile terminal/VS Code gerektirmeyen kurulum üretimi.
+- [x] Performans modu: parçacık/nöral ağ/scanline azaltma, ~30 FPS sınırı, gizliyken 10 sn yerine 45 sn telemetri.
+- [x] IPC güvenliği korundu: tüm yeni indeks/otomatik başlatma kanalları sender doğrulaması ve tipli callbacks ile çalışır; serbest komut yok.
+- [ ] EXE'nin gerçek Windows 10/11'de bu ortamda paketlenip çalıştırılması (Linux sandbox; workflow Windows runner kullanır).
+- [ ] Kod imzalama ve SmartScreen itibarı.
+
+### Doğrulama (2.7 oturumu, geçmiş)
+- `npx tsc --noEmit` → temiz.
+- `npm run build` → başarılı (tarihsel 2.7 kontrolü; güncel 3.0 bundle aşağıda).
+- `node --check desktop/{main,preload,indexer}.cjs` → temiz.
+- Indexer birim testi → hassas dışlama, klasör indeksi, arama, izinli kök dışı ret, canlı izleme, taşıma ve persist doğrulandı.
+- Headless Chromium (1440×900 ve 390×844) → 6 sekme taşmasız, Dosyalar modülü tarayıcıda dürüst “masaüstü gerekli” durumunu gösteriyor, yeni Ayarlar bölümleri açılıyor, konsol hatası yok.
+
+## 2.7 güncellemesi — Evren AI, streaming, nöral ses, premium HUD
+
+- [x] **Evren AI sağlayıcısı** eklendi: `https://evren-llmapi.ssyz.org.tr/v1`, varsayılan `deepseek-v4.1-flash`, `evren_llm_` Bearer anahtarı.
+- [x] Cline benzeri OpenAI Compatible alanları: Base URL, API Key, Model ID, **Custom Headers** (ekle/sil), **Reasoning Effort** (`none/low/medium/high`).
+- [x] **Streaming SSE** istemcisi: `stream:true`, parça birleştirme, ilk-token ölçümü, `[DONE]`, `reasoning_content`, boş yanıt ve kesme yönetimi.
+- [x] Bağlantı testi artık gerçek **streaming** isteği atar; ilk token ms değerini gösterir.
+- [x] Evren `403 terms_not_accepted` özel mesajı; koşulları kullanıcının kendisi kabul etmesi gerektiği açıkça yazılır. Otomatik kabul yok.
+- [x] **Electron AI proxy** (`mog:ai-stream` / `mog:ai-event` / `mog:ai-cancel`): CORS engelini aşar, streaming parçalarını IPC ile renderer'a taşır, 75 sn iptal ve sender doğrulaması yapar.
+- [x] **Nöral ses motorları:** Sistem (doğal erkek önceliği), **Edge Neural** (`tr-TR-AhmetNeural`) ve **ElevenLabs** (çok dilli, Adam varsayılan).
+- [x] Edge Neural, Electron ana sürecinde Microsoft Edge read-aloud WebSocket protokolüyle MP3 üretir; `ws` bağımlılığı eklendi, hata durumunda sistem sesine düşer.
+- [x] ElevenLabs direct streaming synth, ses önizleme, motor/ses/ID seçimi, güvenli anahtar saklama (desktop).
+- [x] TTS kuyruğu: streaming cümleleri tamamlandıkça okuma, kesme, yankı filtresi, 120 sn doğal oturum, barge-in iyileştirmesi.
+- [x] Tasarım: HUD tik kadranı, yörüngeler, nöral parçacık bağlantıları, holografik zemin ızgarası, scanline, panel geçiş animasyonları, daha okunur tipografi ve sadeleştirilmiş metinler.
+- [x] Custom header değerleri “anahtarı hatırla” kapalıysa yalnızca `sessionStorage`'da tutulur; kalıcı ayar dosyasına yazılmaz.
+- [x] Sürüm etiketleri 2.7.0, README/status güncellendi, `npx tsc --noEmit` + `npm run build` başarılı.
+- [x] Headless Chromium doğrulaması: Evren varsayılan Base URL/Model, `stream:true`, `Bearer` anahtarı, SSE delta birleştirme, bağlantı testi, custom header kaydı, Edge/ElevenLabs seçimleri, 1440px ve 390px'te yatay taşma yok.
+- [ ] Gerçek Evren anahtarıyla canlı uçtan uca test (anahtar yok).
+- [ ] Windows'ta IPC AI proxy ve Edge Neural ses sentezinin saha testi.
+- [ ] ElevenLabs anahtarıyla gerçek ses kalitesi ve CORS testi.
+- [ ] Windows'ta yeni tasarımın 1080p/1440p/4K ve yüksek DPI doğrulaması.
+
+## Aşama 1 — Masaüstü altyapısı ve tasarım
+
+- [x] Mevcut React + Vite + TypeScript iskeleti korunarak siyah–kırmızı JARVIS sağ panel arayüzü kuruldu.
+- [x] Canvas ile parçacıklı enerji küresi; gerçek mikrofon RMS seviyesine (`AnalyserNode`) ve TTS/konuşma durumuna bağlandı.
+- [x] Sahte sistem göstergeleri kaldırıldı. Tarayıcıda yalnızca gerçek `hardwareConcurrency`, `deviceMemory`, ağ durumu gösterilir; CPU/RAM/disk yüzdesi üretilmez.
+- [x] Animasyon önizleme / dekoratif buton yok; tüm düğmeler bir servise veya gerçek eyleme bağlı.
+- [x] “Her zaman üstte” düğmesi ayarı kaydeder ve masaüstünde `setAlwaysOnTop` çağırır (köprü varsa).
+- [x] Electron ana süreci yazıldı: sağ tarafa konumlandırma, tepsi menüsü, arka planda çalışma, global kısayollar, tek pencere.
+- [x] Responsive: mobilde yalnızca sağ panel; geniş ekranlarda masaüstü sahnesi + panel.
+- [ ] Windows'ta masaüstü penceresinin görsel doğrulaması (bu ortamda Windows yok).
+- [ ] İmzalı EXE ve otomatik güncelleme (kod imzalama sertifikası gerekli).
+
+## Aşama 2 — Yapay zekâ ve sesli iletişim
+
+- [x] OpenAI uyumlu istemci: DeepSeek, OpenAI, Pollinations, Airforce, Ollama ve özel Base URL/model/anahtar.
+- [x] Ayarlardan Base URL, model, API anahtarı, sıcaklık; gerçek bağlantı testi (latency + gerçek hata).
+- [x] Mikrofon izni ve Web Speech API tanıma; TR (`tr-TR`) ve EN (`en-US`).
+- [x] “MOG” uyandırma sözcüğü, 90 saniyelik sürekli oturum, sözcüğü tekrar söylemeden sohbet.
+- [x] Konuşma sırasında kendi çıktısını tanımama: token örtüşmesi + açık “dur/sus/kes” algılama.
+- [x] Sistem sesleriyle TTS, ses seçimi, hız/ton, konuşmayı kesme.
+- [x] Sesli/yazılı iletişim aynı sohbet akışında.
+- [x] Yerel araç motoru: saat, tarih, kimlik, yetenekler, sistem özeti, ses komutu, uygulama/adres/klasör açma, araştırma.
+- [ ] Ollama + Electron CORS kombinasyonunun Windows'ta doğrulanması (`OLLAMA_ORIGINS` README'de).
+- [ ] Paketlenmiş Electron'da Web Speech tanıma: resmî Electron dağıtımı Google servis anahtarı içermediğinden genellikle çalışmaz. Yerel Whisper/Faster-Whisper köprüsü planlanıyor.
+
+## Aşama 3 — Bilgisayar kontrolü ve internet araştırması
+
+- [x] İzinli uygulama kataloğu: Discord, Steam, Valorant, Spotify, VS Code, Chrome, Dosya Gezgini, Hesap Makinesi.
+- [x] Sohbetten ve Kontrol modülünden uygulama başlatma; tarayıcıda web sürümüne düşme ve dürüst hata mesajı.
+- [x] HTTP/HTTPS adres doğrulaması; klasör yolu doğrulaması ve onay modalı; ses seviyesi onayı.
+- [x] Electron ana sürecinde sabit yürütülebilir yolları, sabit argümanlar, tekrar başlatma kilidi; serbest terminal/exec yok.
+- [x] Gerçek CPU (os.cpus örnekleme), RAM (os total/free) ve disk (fs.statfs) ölçümü; 8 saniyede yenileme.
+- [x] Sistem sesi için sabit PowerShell/Core Audio betiği (`desktop/scripts/set-volume.ps1`).
+- [x] Gerçek Wikipedia API + Hacker News Algolia araştırması, alaka filtresi, kaynak kartları, sesli dinleme.
+- [x] CORS testi (28.11.2026): Wikipedia 200; Pollinations anahtarsız 401; Airforce anahtarsız 401/429. Sağlayıcılar olduğundan farklı gösterilmiyor.
+- [x] Kaynak bulunamazsa kaynak uydurulmuyor; “doğrudan kaynak pasajı” olduğu belirtiliyor.
+- [ ] Windows'ta uygulama yolları, ses betiği ve disk ölçümünün saha testi.
+- [ ] Google/Bing gibi daha geniş arama API'leri için isteğe bağlı anahtar entegrasyonu (şu an yok, sahte arama yok).
+
+## Aşama 4 — Hafıza ve kişiselleştirme
+
+- [x] Web: kalıcı konuşma/tercih/anı deposu; 80 anı ve 100 mesaj sınırı.
+- [x] Masaüstü: SQLite (`better-sqlite3`) — `memories`, `messages` tabloları; WAL; transaction ile yazma.
+- [x] Otomatik anı çıkarımı + hassas veri filtresi; API anahtarı hafızaya alınmaz.
+- [x] Ayarlar: kişiselleştirme adı, dil, ses, hız, ton, uyandırma sözcüğü, sürekli sohbet, hafıza, internet araştırması, her zaman üstte.
+- [x] API anahtarı: masaüstünde `safeStorage`/DPAPI; webde yalnızca oturum (varsayılan) veya cihazda hatırlama.
+- [x] Hafızayı tek tek silme, sabitleme, JSON dışa aktarma (anahtarlar hariç), tümünü temizleme, tüm verileri sıfırlama.
+- [x] Ses kayıtları hiçbir yere yazılmıyor; mikrofon kapatılabiliyor.
+- [ ] `safeStorage` ve SQLite'ın gerçek Windows kullanıcı profilinde doğrulanması.
+
+## Aşama 5 — Optimizasyon, final ve dokümantasyon
+
+- [x] Tek Vite bundle; Canvas animasyonu tek `requestAnimationFrame` döngüsü; sekme gizliyken mikrofon akışı/kaynaklar serbest bırakılıyor.
+- [x] Servis göstergeleri gerçek durumlara bağlı: sağlayıcı yapılandırması, mikrofon, ses motoru, hafıza, internet, masaüstü köprüsü.
+- [x] Eksik yapılandırma, ağ hatası, 401/403/404/429, boş yanıt ve zaman aşımı için Türkçe kullanıcı mesajları.
+- [x] Türkçe README: kurulum, API ayarları, çalıştırma komutları, güvenlik ve bilinen sınırlar.
+- [x] Windows NSIS yapılandırması (`desktop/electron-builder.yml`), tepsi ikonu ve uygulama ikonu.
+- [x] `npm run build` başarılı.
+- [x] Headless Chromium QA: 1440×900 ve 390×844 layout; modül geçişleri; saat komutu; Wikipedia araştırması (4 gerçek kaynak); ayarlar; hafıza; kontrol ekranları.
+- [ ] Windows 10/11 üzerinde gerçek EXE paketleme, tepsi, global kısayol, IPC ve ses testleri.
+- [ ] Kod imzalama ve otomatik güncelleme kanalı.
+
+## Bilinen gerçek sınırlar (tamamlanmış gibi gösterilmemeli)
+
+1. Bu geliştirme ortamı Linux'tur; **Electron/Windows davranışı çalıştırılarak doğrulanmadı**. Köprü, AI proxy, Edge TTS, SQLite ve safeStorage kodu gerçek API'lerle yazıldı, ancak saha testi gerekiyor.
+7. Evren AI gateway'i tarayıcıdan CORS başlığı döndürmeyebilir; web önizlemede doğrudan bağlantı engellenirse Electron köprüsü gerekir.
+2. Tarayıcı tabanlı konuşma tanıma (Web Speech) internet ve tarayıcı desteği gerektirir; Firefox desteklemez. Electron'da resmî dağıtım kısıtlıdır.
+3. Ücretsiz bulut LLM uçları zamanla anahtar/CAPTCHA/turnstile isteyebilir. 28.11.2026 testlerinde anahtarsız çağrılar başarısız oldu. Ayarlardaki gerçek bağlantı testi güncel durumu gösterir.
+4. İnternet araştırması yalnızca açık, CORS destekli Wikipedia ve Hacker News kaynaklarını kullanır; genel web araması sağlayıcı anahtarı olmadan yapılmaz.
+5. Windows ses seviyesi betiği ve uygulama yolları statiktir; kurulum yolları farklıysa hata mesajı döner.
+6. Üretilen EXE imzasızdır; SmartScreen uyarısı beklenir.
+
+## Sonraki oturum için öneri sırası
+
+1. Windows'ta `cd desktop && npm install && npm run start:dev` ile uçtan uca IPC testi; hata günlüklerini düzelt.
+2. `npm run dist:win` ile EXE üret, tepsi/kısayol/SQLite/safeStorage doğrula.
+3. Yerel konuşma için `whisper.cpp` veya `faster-whisper` yan süreç köprüsü ekle; Web Speech'e bağımlılığı azalt.
+4. İsteğe bağlı geniş arama sağlayıcısı (Tavily/Brave/Serper anahtarı ile) ve kaynak önbelleği ekle.
+5. İmzalı sürüm + otomatik güncelleme (electron-updater).
+
+## Doğrulama (3.0 oturumu)
+
+- `npx tsc --noEmit` → temiz; `npm run build` → başarılı (571 kB tek dosya UI).
+- `node --check desktop/{main,preload,indexer,local-server,edge-tts}.cjs` ve `server/web-server.mjs` → temiz.
+- Loopback servisi (Node 22, port 47922): jeton yok → 401; farklı Origin → 401; `Sec-Fetch-Site: cross-site` jetonu → 403; Host `evil.example` → 421; SSRF/credential içeren AI URL → 400; yerel mock OpenAI SSE → 200 ve 4 delta + done; `/api/version` doğru meta veri; statik UI CSP ile 200.
+- Render sunucusu: `/healthz` 200; `MOG_EXE_URL` tanımlıyken indirme 302 gerçek URL; tanımsızken dürüst 503. SPA asset kaçışı engelli.
+- Playwright (127.0.0.1 servisi): `mogAPI.transport = "local-http"`, gerçek `/api/stats`, "Yerel servis · bağlı" göstergesi, sağ panel daraltma/ray/geri açma, indirme modalı "Masaüstü sürümü zaten çalışıyor", 390px mobilde 6 sekme ve yatay taşma yok.
+- Dosyalar modülü ve indeks testleri önceki 2.7 bölümündeki gibi geçiyor.
+- **Yapılamayanlar:** Gerçek Windows EXE derlemesi bu Linux sandbox'ta yapılmaz; GitHub Actions Windows runner workflow'u hazır. Gerçek mikrofon/Chrome Web Speech ve Windows API'leri bu ortamda test edilemez. Gerçek Render hesabı ve `MOG_EXE_URL` asset'i kullanıcı tarafından bağlanmalıdır. Bunlar tamamlanmış gibi gösterilmemelidir.

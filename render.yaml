@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: mog-ai
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci && npm run build
+    startCommand: node server/web-server.mjs
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: MOG_GITHUB_REPO
+        sync: false
+      - key: MOG_EXE_URL
+        sync: false
+      - key: MOG_RELEASES_URL
+        sync: false

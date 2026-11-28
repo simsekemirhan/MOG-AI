@@ -1,0 +1,48 @@
+appId: ai.mog.desktop
+productName: MOG AI
+copyright: Copyright © 2026 MOG AI
+asar: true
+asarUnpack:
+  - "**/*.node"
+  - node_modules/better-sqlite3/**
+  - scripts/**
+  - assets/**
+directories:
+  output: release
+  buildResources: assets
+files:
+  - main.cjs
+  - preload.cjs
+  - indexer.cjs
+  - local-server.cjs
+  - edge-tts.cjs
+  - scripts/**
+  - assets/**
+  - package.json
+  - node_modules/**
+extraResources:
+  - from: ../dist
+    to: renderer
+    filter:
+      - "**/*"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: assets/icon.ico
+  artifactName: MOG-AI-Setup.${ext}
+  requestedExecutionLevel: asInvoker
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: MOG AI
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+publish:
+  provider: github
+  releaseType: release

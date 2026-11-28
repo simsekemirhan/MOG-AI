@@ -1,0 +1,1279 @@
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  APP_CATALOG,
+  DEFAULT_SETTINGS,
+  PROVIDERS,
+  STORAGE,
+  type ActivityItem,
+  type AppDefinition,
+  type BridgeResult,
+  type ChatMessage,
+  type IndexQueryResult,
+  type Language,
+  type LocalIndexEntry,
+  type LocalIndexStatus,
+  type MemoryCategory,
+  type MemoryItem,
+  type ProviderId,
+  type Settings,
+  type Source,
+  type SystemStats,
+  type TabId,
+  createWelcomeMessage,
+  extractMemory,
+  isBridgeAvailable,
+  loadJSON,
+  matchLocalIntent,
+  providerState,
+  saveJSON,
+  uid,
+} from "@/lib/mog";
+import { AIClientError, streamChatCompletion, synthesizeResearch } from "@/lib/ai";
+import { extractiveBriefing, fetchSources } from "@/lib/research";
+import { useVoice, type VoiceController } from "@/hooks/useVoice";
+
+const LOCAL_KEY_STORE = "mog.key.local.v1";
+const SESSION_KEY_STORE = "mog.key.session.v1";
+const TTS_LOCAL_KEY_STORE = "mog.tts.local.v1";
+const TTS_SESSION_KEY_STORE = "mog.tts.session.v1";
+const HEADERS_SESSION_STORE = "mog.headers.session.v1";
+
+export interface ResearchViewState {
+  query: string;
+  answer: string;
+  sources: Source[];
+  status: "idle" | "loading" | "done" | "error";
+  notice?: string;
+  aiUsed?: boolean;
+  error?: string;
+}
+
+export interface ApprovalRequest {
+  title: string;
+  detail: string;
+  risk: "medium" | "high";
+  confirmLabel: string;
+  run: () => Promise<BridgeResult>;
+}
+
+interface Toast {
+  message: string;
+  tone: "info" | "success" | "error";
+}
+
+interface MogContextValue {
+  settings: Settings;
+  updateSettings: (patch: Partial<Settings>) => void;
+  setProvider: (provider: ProviderId) => void;
+  toggleAlwaysOnTop: () => Promise<void>;
+  chat: ChatMessage[];
+  thinking: boolean;
+  sendMessage: (text: string) => Promise<void>;
+  clearChat: () => void;
+  memories: MemoryItem[];
+  addMemory: (text: string, category?: MemoryCategory) => void;
+  removeMemory: (id: string) => void;
+  togglePinMemory: (id: string) => void;
+  clearMemories: () => void;
+  activity: ActivityItem[];
+  tab: TabId;
+  setTab: (tab: TabId) => void;
+  voice: VoiceController;
+  bridge: boolean;
+  stats: SystemStats | null;
+  statsError: string;
+  online: boolean;
+  research: ResearchViewState;
+  runResearch: (query: string) => Promise<ResearchViewState>;
+  resetResearch: () => void;
+  openApp: (app: AppDefinition) => Promise<BridgeResult>;
+  openUrl: (url: string, label?: string) => Promise<BridgeResult>;
+  proposeVolume: (level: number) => void;
+  proposePath: (path: string) => void;
+  approval: ApprovalRequest | null;
+  approveAction: () => Promise<void>;
+  cancelApproval: () => void;
+  notify: (message: string, tone?: Toast["tone"]) => void;
+  toast: Toast | null;
+  resetAll: () => void;
+  providerStatus: ReturnType<typeof providerState>;
+  connection: "unknown" | "verified" | "failed";
+  reportConnection: (ok: boolean) => void;
+  indexInfo: LocalIndexStatus | null;
+  indexBusy: boolean;
+  indexError: string;
+  scanIndex: () => Promise<LocalIndexStatus | null>;
+  stopIndexScan: () => Promise<void>;
+  configureIndex: (patch: Partial<Settings>) => Promise<LocalIndexStatus | null>;
+  chooseIndexRoots: () => Promise<void>;
+  searchIndex: (query: string, limit?: number) => Promise<IndexQueryResult>;
+  openIndexed: (entry: LocalIndexEntry) => Promise<BridgeResult>;
+  revealIndexed: (entry: LocalIndexEntry) => Promise<BridgeResult>;
+  proposeIndexTrash: (entry: LocalIndexEntry) => void;
+  proposeIndexMove: (entry: LocalIndexEntry, destination: string) => void;
+  toggleAutoLaunch: (enabled: boolean) => Promise<void>;
+}
+
+const MogContext = createContext<MogContextValue | null>(null);
+
+function readStoredKey(): string {
+  try {
+    return sessionStorage.getItem(SESSION_KEY_STORE) ?? localStorage.getItem(LOCAL_KEY_STORE) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function readStoredTtsKey(): string {
+  try {
+    return sessionStorage.getItem(TTS_SESSION_KEY_STORE) ?? localStorage.getItem(TTS_LOCAL_KEY_STORE) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function readStoredHeaders(): Record<string, string> {
+  try {
+    const raw = sessionStorage.getItem(HEADERS_SESSION_STORE);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    return Object.fromEntries(
+      Object.entries(parsed as Record<string, unknown>)
+        .filter(([, value]) => typeof value === "string")
+        .map(([name, value]) => [name, String(value)])
+    );
+  } catch {
+    return {};
+  }
+}
+
+function loadInitialSettings(): Settings {
+  const stored = loadJSON<Partial<Settings>>(STORAGE.settings, {});
+  const provider: ProviderId =
+    stored.provider && Object.prototype.hasOwnProperty.call(PROVIDERS, stored.provider)
+      ? stored.provider
+      : DEFAULT_SETTINGS.provider;
+  return {
+    ...DEFAULT_SETTINGS,
+    ...stored,
+    provider,
+    apiKey: readStoredKey(),
+    elevenApiKey: readStoredTtsKey(),
+    customHeaders: stored.customHeaders && Object.keys(stored.customHeaders).length
+      ? stored.customHeaders
+      : readStoredHeaders(),
+    ttsEngine: stored.ttsEngine ?? (window.mogAPI?.transport === "local-http" ? "edge" : "system"),
+  };
+}
+
+export function MogProvider({ children }: { children: ReactNode }) {
+  const [settings, setSettings] = useState<Settings>(loadInitialSettings);
+  const [chat, setChat] = useState<ChatMessage[]>(() => {
+    const stored = loadJSON<ChatMessage[]>(STORAGE.chat, []);
+    return Array.isArray(stored) && stored.length ? stored.slice(-100) : [createWelcomeMessage("tr-TR")];
+  });
+  const [memories, setMemories] = useState<MemoryItem[]>(() => loadJSON<MemoryItem[]>(STORAGE.memory, []));
+  const [activity, setActivity] = useState<ActivityItem[]>(() => loadJSON<ActivityItem[]>(STORAGE.activity, []));
+  const [tab, setTab] = useState<TabId>("chat");
+  const [thinking, setThinking] = useState(false);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [approval, setApproval] = useState<ApprovalRequest | null>(null);
+  const [stats, setStats] = useState<SystemStats | null>(null);
+  const [statsError, setStatsError] = useState("");
+  const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
+  const [bridge] = useState<boolean>(() => isBridgeAvailable());
+  const [connection, setConnection] = useState<"unknown" | "verified" | "failed">("unknown");
+  const [indexInfo, setIndexInfo] = useState<LocalIndexStatus | null>(null);
+  const [indexBusy, setIndexBusy] = useState(false);
+  const [indexError, setIndexError] = useState("");
+  const [research, setResearch] = useState<ResearchViewState>({
+    query: "",
+    answer: "",
+    sources: [],
+    status: "idle",
+  });
+
+  const thinkingRef = useRef(false);
+  const sendRef = useRef<(text: string) => void>(() => undefined);
+  const toastTimerRef = useRef<number | null>(null);
+  const memoriesRef = useRef(memories);
+  memoriesRef.current = memories;
+  const hydratedRef = useRef(false);
+  const voiceRef = useRef<VoiceController | null>(null);
+  const autoStartAttemptedRef = useRef(false);
+
+  const notify = (message: string, tone: Toast["tone"] = "info") => {
+    setToast({ message, tone });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
+  };
+
+  const pushActivity = (label: string, detail?: string, status: ActivityItem["status"] = "info") => {
+    setActivity((prev) =>
+      [{ id: uid(), label, detail, at: Date.now(), status }, ...prev].slice(0, 24)
+    );
+  };
+
+  const voice = useVoice({
+    settings,
+    onTranscript: (text) => {
+      void sendRef.current(text);
+    },
+    onWake: () => {
+      pushActivity("Uyandırma sözcüğü algılandı", "Konuşma oturumu açık", "ok");
+    },
+  });
+  voiceRef.current = voice;
+
+  const updateSettings = (patch: Partial<Settings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.provider && patch.provider !== prev.provider) {
+        const preset = PROVIDERS[patch.provider];
+        if (!patch.baseUrl) next.baseUrl = preset.baseUrl;
+        if (!patch.model) next.model = preset.model;
+      }
+      return next;
+    });
+  };
+
+  const setProvider = (provider: ProviderId) => {
+    const preset = PROVIDERS[provider];
+    updateSettings({
+      provider,
+      baseUrl: preset.baseUrl,
+      model: preset.model,
+      apiKey: preset.needsKey ? settings.apiKey : "",
+    });
+  };
+
+  useEffect(() => {
+    const { apiKey, elevenApiKey, customHeaders, ...persisted } = settings;
+    saveJSON(STORAGE.settings, {
+      ...persisted,
+      customHeaders: settings.rememberKey ? customHeaders : {},
+    });
+    try {
+      if (!settings.rememberKey && Object.keys(customHeaders).length) {
+        sessionStorage.setItem(HEADERS_SESSION_STORE, JSON.stringify(customHeaders));
+      } else {
+        sessionStorage.removeItem(HEADERS_SESSION_STORE);
+      }
+      if (apiKey) {
+        if (settings.rememberKey) {
+          localStorage.setItem(LOCAL_KEY_STORE, apiKey);
+          sessionStorage.removeItem(SESSION_KEY_STORE);
+        } else {
+          sessionStorage.setItem(SESSION_KEY_STORE, apiKey);
+          localStorage.removeItem(LOCAL_KEY_STORE);
+        }
+      } else {
+        localStorage.removeItem(LOCAL_KEY_STORE);
+        sessionStorage.removeItem(SESSION_KEY_STORE);
+      }
+      if (elevenApiKey) {
+        if (settings.rememberKey) {
+          localStorage.setItem(TTS_LOCAL_KEY_STORE, elevenApiKey);
+          sessionStorage.removeItem(TTS_SESSION_KEY_STORE);
+        } else {
+          sessionStorage.setItem(TTS_SESSION_KEY_STORE, elevenApiKey);
+          localStorage.removeItem(TTS_LOCAL_KEY_STORE);
+        }
+      } else {
+        localStorage.removeItem(TTS_LOCAL_KEY_STORE);
+        sessionStorage.removeItem(TTS_SESSION_KEY_STORE);
+      }
+    } catch {
+      /* storage can be unavailable in hardened browser contexts */
+    }
+    if (window.mogAPI?.saveSecret) {
+      if (apiKey && settings.rememberKey) {
+        void window.mogAPI.saveSecret("ai-key", apiKey).catch(() => undefined);
+      } else if (!apiKey) {
+        void window.mogAPI.deleteSecret?.("ai-key").catch(() => undefined);
+      }
+      if (elevenApiKey && settings.rememberKey) {
+        void window.mogAPI.saveSecret("tts-key", elevenApiKey).catch(() => undefined);
+      } else if (!elevenApiKey) {
+        void window.mogAPI.deleteSecret?.("tts-key").catch(() => undefined);
+      }
+    }
+  }, [settings]);
+
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    saveJSON(STORAGE.chat, chat.slice(-100));
+    if (window.mogAPI?.saveChat) {
+      const timer = window.setTimeout(() => {
+        void window.mogAPI!.saveChat!(chat.slice(-100)).catch(() => undefined);
+      }, 500);
+      return () => window.clearTimeout(timer);
+    }
+  }, [chat]);
+
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    saveJSON(STORAGE.memory, memories.slice(0, 80));
+    if (window.mogAPI?.saveMemories) {
+      const timer = window.setTimeout(() => {
+        void window.mogAPI!.saveMemories!(memories.slice(0, 80)).catch(() => undefined);
+      }, 400);
+      return () => window.clearTimeout(timer);
+    }
+  }, [memories]);
+
+  useEffect(() => {
+    saveJSON(STORAGE.activity, activity.slice(0, 24));
+  }, [activity]);
+
+  // Hydrate the secure desktop store once the preload bridge is present.
+  useEffect(() => {
+    hydratedRef.current = false;
+    if (!bridge || !window.mogAPI) {
+      hydratedRef.current = true;
+      return;
+    }
+    let active = true;
+    const hydrate = async () => {
+      try {
+        if (window.mogAPI!.loadApiKey) {
+          const key = await window.mogAPI!.loadApiKey();
+          if (active && key) setSettings((prev) => ({ ...prev, apiKey: key }));
+        }
+        if (window.mogAPI!.loadSecret) {
+          const ttsKey = await window.mogAPI!.loadSecret("tts-key");
+          if (active && ttsKey) setSettings((prev) => ({ ...prev, elevenApiKey: ttsKey }));
+        }
+        if (window.mogAPI!.loadMemory) {
+          const data = await window.mogAPI!.loadMemory();
+          if (!active) return;
+          if (Array.isArray(data.memories) && data.memories.length) {
+            setMemories(data.memories);
+            memoriesRef.current = data.memories;
+          }
+          if (Array.isArray(data.chat) && data.chat.length) {
+            setChat(data.chat.slice(-100));
+          }
+        }
+      } catch {
+        pushActivity("Masaüstü hafızası okunamadı", "Yerel yedek kullanılıyor", "warn");
+      } finally {
+        if (active) hydratedRef.current = true;
+      }
+    };
+    void hydrate();
+
+    const offMic = window.mogAPI!.onMicToggle?.(() => {
+      voiceRef.current?.toggleListening();
+    });
+    const offSettings = window.mogAPI!.onShowSettings?.(() => {
+      setTab("settings");
+    });
+    return () => {
+      active = false;
+      offMic?.();
+      offSettings?.();
+    };
+  }, [bridge]);
+
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => {
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
+    };
+  }, []);
+
+  // Changing connection details invalidates a previous real test result.
+  useEffect(() => {
+    setConnection("unknown");
+  }, [
+    settings.provider,
+    settings.baseUrl,
+    settings.model,
+    settings.apiKey,
+    settings.customHeaders,
+    settings.reasoningEffort,
+  ]);
+
+  useEffect(() => {
+    if (!bridge || !window.mogAPI) return;
+    let active = true;
+    let timer = 0;
+    const load = async () => {
+      try {
+        const next = await window.mogAPI!.getSystemStats();
+        if (active) {
+          setStats(next);
+          setStatsError("");
+        }
+      } catch {
+        if (active) setStatsError("Masaüstü köprüsü sistem verisini okuyamadı.");
+      } finally {
+        // Background/game-friendly: poll rarely while the panel is hidden.
+        if (active) timer = window.setTimeout(() => void load(), document.hidden ? 45_000 : 10_000);
+      }
+    };
+    void load();
+    const onVisibility = () => {
+      window.clearTimeout(timer);
+      void load();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [bridge]);
+
+  // Hands-free activation: start listening once without a button after permission exists.
+  // A manual stop never auto-restarts; toggling the microphone off/on resets the attempt.
+  useEffect(() => {
+    if (!settings.micEnabled) {
+      autoStartAttemptedRef.current = false;
+      return;
+    }
+    if (!settings.autoStartListening) {
+      autoStartAttemptedRef.current = false;
+      return;
+    }
+    if (!voice.supported || voice.listening || autoStartAttemptedRef.current) return;
+    autoStartAttemptedRef.current = true;
+    const timer = window.setTimeout(() => {
+      void voice.startListening();
+    }, 900);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.autoStartListening, settings.micEnabled, voice.supported, voice.listening]);
+
+  useEffect(() => {
+    if (!navigator.permissions?.query) return;
+    let permission: PermissionStatus | null = null;
+    let active = true;
+    const onChange = () => {
+      if (
+        active &&
+        permission?.state === "granted" &&
+        settings.autoStartListening &&
+        settings.micEnabled &&
+        !voice.listening
+      ) {
+        autoStartAttemptedRef.current = true;
+        void voice.startListening();
+      }
+    };
+    void navigator.permissions
+      .query({ name: "microphone" as PermissionName })
+      .then((status) => {
+        if (!active) return;
+        permission = status;
+        status.addEventListener("change", onChange);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+      permission?.removeEventListener("change", onChange);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.autoStartListening, settings.micEnabled, voice.listening, voice.supported]);
+
+  // Configure and hydrate the local metadata index through the desktop bridge.
+  useEffect(() => {
+    if (!bridge || !window.mogAPI?.indexConfigure) return;
+    let active = true;
+    const off = window.mogAPI.onIndexStatus?.((status) => {
+      if (active) setIndexInfo(status);
+    });
+    void (async () => {
+      try {
+        const status = await window.mogAPI!.indexConfigure!({
+          enabled: settings.indexEnabled,
+          roots: settings.indexRoots,
+          exclusions: settings.indexExclusions,
+          autoWatch: settings.indexAutoWatch,
+          includeHidden: settings.indexIncludeHidden,
+          maxFiles: settings.indexMaxFiles,
+        });
+        if (active) {
+          setIndexInfo(status);
+          setIndexError("");
+        }
+      } catch {
+        if (active) setIndexError("Yerel indeks yapılandırılamadı.");
+      }
+    })();
+    return () => {
+      active = false;
+      off?.();
+    };
+  }, [
+    bridge,
+    settings.indexEnabled,
+    settings.indexRoots,
+    settings.indexExclusions,
+    settings.indexAutoWatch,
+    settings.indexIncludeHidden,
+    settings.indexMaxFiles,
+  ]);
+
+  useEffect(() => {
+    if (!bridge || !window.mogAPI?.getAutoStart) return;
+    let active = true;
+    void window.mogAPI
+      .getAutoStart()
+      .then((result) => {
+        if (!active || !result.ok) return;
+        setSettings((prev) => (prev.autoLaunch === result.enabled ? prev : { ...prev, autoLaunch: result.enabled }));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [bridge]);
+
+  const addMemory = (text: string, category: MemoryCategory = "note") => {
+    const clean = text.trim().slice(0, 200);
+    if (!clean) return;
+    setMemories((prev) => {
+      const normalized = clean.toLocaleLowerCase("tr-TR");
+      if (prev.some((m) => m.text.toLocaleLowerCase("tr-TR") === normalized)) return prev;
+      return [{ id: uid(), text: clean, category, at: Date.now() }, ...prev].slice(0, 80);
+    });
+  };
+
+  const removeMemory = (id: string) => setMemories((prev) => prev.filter((m) => m.id !== id));
+
+  const togglePinMemory = (id: string) =>
+    setMemories((prev) =>
+      prev
+        .map((m) => (m.id === id ? { ...m, pinned: !m.pinned } : m))
+        .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+    );
+
+  const clearMemories = () => {
+    setMemories([]);
+    notify("Tüm hafıza kayıtları silindi.", "success");
+    pushActivity("Hafıza temizlendi", "80 kayıt sınırı", "ok");
+  };
+
+  const clearChat = () => {
+    setChat([createWelcomeMessage(settings.language)]);
+    notify("Konuşma geçmişi temizlendi.", "success");
+  };
+
+  const openUrl = async (url: string, label?: string): Promise<BridgeResult> => {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return { ok: false, message: "Geçersiz adres. Yalnızca http veya https bağlantıları açılabilir." };
+    }
+    if (!["http:", "https:"].includes(parsed.protocol)) {
+      return { ok: false, message: "Güvenlik: yalnızca http/https adresleri açılabilir." };
+    }
+    if (window.mogAPI?.isDesktop) {
+      try {
+        const result = await window.mogAPI.openUrl(parsed.toString());
+        pushActivity("Bağlantı açıldı", label ?? parsed.hostname, result.ok ? "ok" : "error");
+        return result;
+      } catch {
+        return { ok: false, message: "Masaüstü köprüsü adresi açamadı." };
+      }
+    }
+    const opened = window.open(parsed.toString(), "_blank", "noopener,noreferrer");
+    const ok = Boolean(opened);
+    pushActivity(ok ? "Bağlantı açıldı" : "Bağlantı engellendi", label ?? parsed.hostname, ok ? "ok" : "warn");
+    return {
+      ok,
+      message: ok
+        ? `${label ?? parsed.hostname} yeni sekmede açıldı.`
+        : "Tarayıcı yeni sekmeyi engelledi. Açılır pencerelere izin verip tekrar dene.",
+    };
+  };
+
+  const openApp = async (app: AppDefinition): Promise<BridgeResult> => {
+    if (!APP_CATALOG.some((candidate) => candidate.id === app.id)) {
+      return { ok: false, message: "Bu uygulama izinli katalogda değil." };
+    }
+    if (window.mogAPI?.isDesktop) {
+      try {
+        const result = await window.mogAPI.openApp(app.id);
+        pushActivity("Uygulama başlatıldı", app.name, result.ok ? "ok" : "error");
+        return {
+          ok: result.ok,
+          message: result.ok ? `${app.name} masaüstünde başlatıldı.` : result.message ?? `${app.name} başlatılamadı.`,
+        };
+      } catch {
+        return { ok: false, message: `${app.name} için masaüstü köprüsü hata verdi.` };
+      }
+    }
+    if (app.webUrl) {
+      const result = await openUrl(app.webUrl, `${app.name} web`);
+      return result.ok
+        ? {
+            ok: true,
+            message: `${app.name} web sürümü yeni sekmede açıldı. Yerel uygulama başlatma masaüstü uygulamasında etkin.`,
+          }
+        : result;
+    }
+    pushActivity("Uygulama açılamadı", `${app.name} · masaüstü köprüsü yok`, "warn");
+    return {
+      ok: false,
+      message: `${app.name} yalnızca masaüstü köprüsü üzerinden başlatılabilir. Electron uygulamasını çalıştırdığında izinli uygulama listesi etkinleşir.`,
+    };
+  };
+
+  const proposeVolume = (level: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(level)));
+    setApproval({
+      title: "Sistem sesini değiştir",
+      detail: `MOG, Windows ana ses seviyesini %${clamped} olarak ayarlamak istiyor. Bu işlem yalnızca onayınla gerçekleşir.`,
+      risk: "medium",
+      confirmLabel: "Sesi değiştir",
+      run: async () => {
+        if (!window.mogAPI?.setVolume) {
+          return { ok: false, message: "Ses kontrolü yalnızca güvenli masaüstü köprüsünde kullanılabilir." };
+        }
+        try {
+          return await window.mogAPI.setVolume(clamped);
+        } catch {
+          return { ok: false, message: "Ses seviyesi değiştirilemedi." };
+        }
+      },
+    });
+  };
+
+  const proposePath = (path: string) => {
+    if (!path.trim()) return;
+    setApproval({
+      title: "Klasörü aç",
+      detail: `Şu yoldaki klasör açılacak: ${path}. Yalnızca izinli masaüstü köprüsü kullanılır.`,
+      risk: "medium",
+      confirmLabel: "Klasörü aç",
+      run: async () => {
+        if (!window.mogAPI?.openPath) {
+          return { ok: false, message: "Klasör açma özelliği masaüstü uygulamasında kullanılabilir." };
+        }
+        try {
+          return await window.mogAPI.openPath(path);
+        } catch {
+          return { ok: false, message: "Klasör açılamadı. Yolu doğrulayın." };
+        }
+      },
+    });
+  };
+
+  const approveAction = async () => {
+    if (!approval) return;
+    const current = approval;
+    setApproval(null);
+    const result = await current.run();
+    pushActivity(current.title, result.message, result.ok ? "ok" : "error");
+    notify(result.message ?? (result.ok ? "İşlem tamamlandı." : "İşlem tamamlanamadı."), result.ok ? "success" : "error");
+  };
+
+  const cancelApproval = () => setApproval(null);
+
+  const toggleAlwaysOnTop = async () => {
+    const next = !settings.alwaysOnTop;
+    updateSettings({ alwaysOnTop: next });
+    if (window.mogAPI?.setAlwaysOnTop) {
+      try {
+        const result = await window.mogAPI.setAlwaysOnTop(next);
+        notify(result.message ?? (next ? "Pencere üstte sabitlendi." : "Pencere sabitlemesi kaldırıldı."), result.ok ? "success" : "error");
+      } catch {
+        notify("Pencere sabitlemesi masaüstü köprüsünde değiştirilemedi.", "error");
+      }
+    } else {
+      notify(next ? "Her zaman üstte tercihi kaydedildi. Pencere davranışı Electron uygulamasında uygulanır." : "Her zaman üstte tercihi kapatıldı.", "info");
+    }
+  };
+
+  const configureIndex = async (patch: Partial<Settings>): Promise<LocalIndexStatus | null> => {
+    updateSettings(patch);
+    const bridgeApi = window.mogAPI;
+    if (!bridgeApi?.indexConfigure) {
+      setIndexError("Yerel dosya indeksi yalnızca MOG masaüstü uygulamasında çalışır.");
+      return null;
+    }
+    const next = { ...settings, ...patch };
+    try {
+      const status = await bridgeApi.indexConfigure({
+        enabled: next.indexEnabled,
+        roots: next.indexRoots,
+        exclusions: next.indexExclusions,
+        autoWatch: next.indexAutoWatch,
+        includeHidden: next.indexIncludeHidden,
+        maxFiles: next.indexMaxFiles,
+      });
+      setIndexInfo(status);
+      setIndexError("");
+      return status;
+    } catch {
+      setIndexError("İndeks ayarları uygulanamadı.");
+      return null;
+    }
+  };
+
+  const scanIndex = async (): Promise<LocalIndexStatus | null> => {
+    if (!window.mogAPI?.indexScan) {
+      setIndexError("Tarama için MOG masaüstü uygulamasını kullan.");
+      notify("Yerel disk taraması masaüstü uygulamasında etkin.", "info");
+      return null;
+    }
+    if (indexBusy) return indexInfo;
+    setIndexBusy(true);
+    setIndexError("");
+    try {
+      const status = await window.mogAPI.indexScan();
+      setIndexInfo(status);
+      pushActivity("Yerel indeks yenilendi", `${status.indexed} öğe · ${status.scanMs ?? 0} ms`, "ok");
+      notify(status.note ?? `${status.indexed} öğe indekslendi.`, "success");
+      return status;
+    } catch {
+      setIndexError("Tarama tamamlanamadı. İzin verilen klasörleri kontrol et.");
+      notify("Yerel indeks taranamadı.", "error");
+      return null;
+    } finally {
+      setIndexBusy(false);
+    }
+  };
+
+  const stopIndexScan = async () => {
+    try {
+      await window.mogAPI?.indexStop?.();
+      notify("Tarama durduruluyor.", "info");
+    } catch {
+      notify("Tarama durdurulamadı.", "error");
+    }
+  };
+
+  const chooseIndexRoots = async () => {
+    if (!window.mogAPI?.indexPickRoots) {
+      notify("Klasör seçici masaüstü uygulamasında kullanılabilir.", "info");
+      return;
+    }
+    try {
+      const picked = await window.mogAPI.indexPickRoots();
+      if (!picked.ok) {
+        notify(picked.message ?? "Klasör seçilemedi.", "error");
+        return;
+      }
+      if (!picked.paths.length) return;
+      const merged = [...new Set([...(indexInfo?.roots ?? settings.indexRoots), ...picked.paths])].slice(0, 12);
+      await configureIndex({ indexRoots: merged });
+      notify(`${picked.paths.length} klasör izin listesine eklendi. Tarama başlatılıyor…`, "success");
+      await scanIndex();
+    } catch {
+      notify("Klasör izni eklenemedi.", "error");
+    }
+  };
+
+  const searchIndex = async (query: string, limit = 24): Promise<IndexQueryResult> => {
+    if (!window.mogAPI?.indexSearch) {
+      return {
+        ok: false,
+        results: [],
+        total: 0,
+        message: "Yerel indeks masaüstü uygulamasında etkin.",
+      };
+    }
+    try {
+      const result = await window.mogAPI.indexSearch(query, limit);
+      if (result.ok) setIndexError("");
+      return result;
+    } catch {
+      return { ok: false, results: [], total: 0, message: "Yerel indeks sorgulanamadı." };
+    }
+  };
+
+  const openIndexed = async (entry: LocalIndexEntry): Promise<BridgeResult> => {
+    if (!window.mogAPI?.indexOpen) {
+      return { ok: false, message: "Dosya açma masaüstü uygulamasında etkin." };
+    }
+    try {
+      const result = await window.mogAPI.indexOpen(entry.path);
+      pushActivity(result.ok ? "Dosya açıldı" : "Dosya açılamadı", entry.path, result.ok ? "ok" : "error");
+      return result;
+    } catch {
+      return { ok: false, message: "Dosya açılamadı." };
+    }
+  };
+
+  const revealIndexed = async (entry: LocalIndexEntry): Promise<BridgeResult> => {
+    if (!window.mogAPI?.indexReveal) return { ok: false, message: "Klasörde gösterme masaüstünde etkin." };
+    try {
+      return await window.mogAPI.indexReveal(entry.path);
+    } catch {
+      return { ok: false, message: "Dosya konumu gösterilemedi." };
+    }
+  };
+
+  const proposeIndexTrash = (entry: LocalIndexEntry) => {
+    setApproval({
+      title: "Dosyayı geri dönüşüm kutusuna taşı",
+      detail: `${entry.name}\n${entry.path}\n\nBu işlem dosyayı kalıcı olarak silmez, Windows geri dönüşüm kutusuna taşır. Yalnızca onayınla uygulanır.`,
+      risk: "high",
+      confirmLabel: "Geri dönüşüm kutusuna taşı",
+      run: async () => {
+        if (!window.mogAPI?.indexTrash) return { ok: false, message: "Dosya işlemi masaüstünde etkin." };
+        try {
+          const result = await window.mogAPI.indexTrash(entry.path);
+          if (result.ok) {
+            const status = await window.mogAPI.indexStatus?.();
+            if (status) setIndexInfo(status);
+          }
+          return result;
+        } catch {
+          return { ok: false, message: "Dosya taşınamadı." };
+        }
+      },
+    });
+  };
+
+  const proposeIndexMove = (entry: LocalIndexEntry, destination: string) => {
+    const clean = destination.trim();
+    if (!clean) {
+      notify("Hedef klasör yolunu gir.", "error");
+      return;
+    }
+    setApproval({
+      title: "Dosyayı taşı",
+      detail: `${entry.name}\nKaynak: ${entry.path}\nHedef klasör: ${clean}\n\nTaşıma yalnızca izin verilen klasörlere yapılabilir ve onay gerektirir.`,
+      risk: "high",
+      confirmLabel: "Dosyayı taşı",
+      run: async () => {
+        if (!window.mogAPI?.indexMove) return { ok: false, message: "Taşıma masaüstünde etkin." };
+        try {
+          const result = await window.mogAPI.indexMove(entry.path, clean);
+          if (result.ok) {
+            const status = await window.mogAPI.indexStatus?.();
+            if (status) setIndexInfo(status);
+          }
+          return result;
+        } catch {
+          return { ok: false, message: "Dosya taşınamadı." };
+        }
+      },
+    });
+  };
+
+  const toggleAutoLaunch = async (enabled: boolean) => {
+    if (!window.mogAPI?.setAutoStart) {
+      updateSettings({ autoLaunch: false });
+      notify("Otomatik başlatma masaüstü uygulamasında kullanılabilir.", "info");
+      return;
+    }
+    try {
+      const result = await window.mogAPI.setAutoStart(enabled);
+      if (result.ok) {
+        updateSettings({ autoLaunch: enabled });
+        notify(result.message ?? "Otomatik başlatma güncellendi.", "success");
+      } else {
+        notify(result.message ?? "Otomatik başlatma değiştirilemedi.", "error");
+      }
+    } catch {
+      notify("Otomatik başlatma değiştirilemedi.", "error");
+    }
+  };
+
+  const runResearch = async (raw: string): Promise<ResearchViewState> => {
+    const query = raw.trim();
+    if (!query) {
+      return research;
+    }
+    if (!settings.internetResearch) {
+      const error = "İnternet araştırması Ayarlar'dan kapatılmış.";
+      setResearch({ query, answer: "", sources: [], status: "error", error });
+      notify(error, "error");
+      return { query, answer: "", sources: [], status: "error", error };
+    }
+    if (!navigator.onLine) {
+      const error = "Cihaz çevrimdışı. Gerçek kaynaklara ulaşmak için internet bağlantısı gerekiyor.";
+      setResearch({ query, answer: "", sources: [], status: "error", error });
+      notify(error, "error");
+      return { query, answer: "", sources: [], status: "error", error };
+    }
+    setResearch({ query, answer: "", sources: [], status: "loading" });
+    try {
+      const sources = await fetchSources(query, settings.language);
+      let answer = extractiveBriefing(query, sources, settings.language);
+      let aiUsed = false;
+      let notice: string | undefined;
+      if (sources.length && providerState(settings) !== "unconfigured") {
+        try {
+          answer = await synthesizeResearch(settings, query, sources);
+          aiUsed = true;
+        } catch (error) {
+          notice =
+            error instanceof AIClientError
+              ? `Yapay zekâ özeti alınamadı: ${error.userMessage}`
+              : "Yapay zekâ özeti alınamadı; doğrudan kaynak pasajları gösteriliyor.";
+        }
+      }
+      const result: ResearchViewState = {
+        query,
+        answer,
+        sources,
+        status: "done",
+        notice,
+        aiUsed,
+      };
+      setResearch(result);
+      pushActivity(
+        "Araştırma tamamlandı",
+        `${sources.length} gerçek kaynak${aiUsed ? " · AI özeti" : " · çıkarımsal özet"}`,
+        "ok"
+      );
+      return result;
+    } catch {
+      const error = "Araştırma servisine ulaşılamadı. Bağlantını kontrol edip tekrar dene.";
+      setResearch({ query, answer: "", sources: [], status: "error", error });
+      notify(error, "error");
+      return { query, answer: "", sources: [], status: "error", error };
+    }
+  };
+
+  const resetResearch = () => setResearch({ query: "", answer: "", sources: [], status: "idle" });
+
+  const sendMessage = async (raw: string) => {
+    const text = raw.trim();
+    if (!text || thinkingRef.current) return;
+    thinkingRef.current = true;
+
+    const userMessage: ChatMessage = { id: uid(), role: "user", content: text, at: Date.now() };
+    const history = [...chat, userMessage];
+    setChat(history);
+    pushActivity("Kullanıcı mesajı", text.slice(0, 70), "info");
+
+    let nextMemories = memoriesRef.current;
+    if (settings.memoryEnabled) {
+      const extracted = extractMemory(text);
+      if (extracted) {
+        const normalized = extracted.text.toLocaleLowerCase("tr-TR");
+        if (!nextMemories.some((m) => m.text.toLocaleLowerCase("tr-TR") === normalized)) {
+          nextMemories = [
+            { id: uid(), text: extracted.text, category: extracted.category, at: Date.now() },
+            ...nextMemories,
+          ].slice(0, 80);
+          setMemories(nextMemories);
+        }
+      }
+    }
+
+    const preferredLanguage: Language = settings.language;
+    const local = matchLocalIntent(text, {
+      language: preferredLanguage,
+      bridge,
+      memoryCount: nextMemories.length,
+      providerLabel: PROVIDERS[settings.provider].label,
+      stats,
+      userName: settings.userName,
+      internetResearch: settings.internetResearch,
+      indexReady: Boolean(indexInfo?.indexed),
+      indexedCount: indexInfo?.indexed ?? 0,
+    });
+
+    const appendAssistant = (content: string, extra?: Partial<ChatMessage>) => {
+      const message: ChatMessage = {
+        id: uid(),
+        role: "assistant",
+        content,
+        at: Date.now(),
+        ...extra,
+      };
+      setChat((prev) => [...prev, message]);
+      return message;
+    };
+
+    if (local) {
+      try {
+        if (local.action?.kind === "open-app") {
+          const result = await openApp(local.action.app);
+          const content = result.ok
+            ? `${local.reply}${result.message ? `\n\n${result.message}` : ""}`
+            : `${local.reply}\n\n${result.message}`;
+          appendAssistant(content, { action: local.action.app.name, error: !result.ok });
+          voice.speak(content);
+        } else if (local.action?.kind === "open-url") {
+          const result = await openUrl(local.action.url, local.action.label);
+          const content = `${local.reply}${result.message ? `\n\n${result.message}` : ""}`;
+          appendAssistant(content, { error: !result.ok });
+          voice.speak(content);
+        } else if (local.action?.kind === "open-path") {
+          proposePath(local.action.path);
+          const content = `${local.reply}\n\nİşlem onayına sunuldu. Yalnızca onayladığında çalıştırılacak.`;
+          appendAssistant(content);
+          voice.speak(content);
+        } else if (local.action?.kind === "volume") {
+          proposeVolume(local.action.level);
+          const content = `${local.reply}\n\nSes değişikliği onayına sunuldu.`;
+          appendAssistant(content);
+          voice.speak(content);
+        } else if (local.action?.kind === "research") {
+          const result = await runResearch(local.action.query);
+          const content =
+            result.status === "done"
+              ? result.answer
+              : result.error ?? "Araştırma tamamlanamadı.";
+          appendAssistant(content, {
+            sources: result.sources,
+            error: result.status === "error",
+            action: "research",
+          });
+        } else if (local.action?.kind === "scan-index") {
+          const status = await scanIndex();
+          const content = status
+            ? `${local.reply}\n\n**${status.indexed}** öğe indekslendi · ${status.folders} klasör · ${status.apps} uygulama${
+                status.note ? `\n${status.note}` : ""
+              }`
+            : `${local.reply}\n\nYerel indeks şu anda kullanılamıyor.`;
+          appendAssistant(content, { error: !status });
+          voice.speak(content);
+        } else if (local.action?.kind === "file-open" || local.action?.kind === "file-search") {
+          const isOpen = local.action.kind === "file-open";
+          const rawQuery = local.action.query;
+          const kindHint = rawQuery.startsWith("folder:")
+            ? "folder"
+            : rawQuery.startsWith("app:")
+              ? "app"
+              : null;
+          const query = rawQuery.replace(/^(folder|app|file):/, "").trim();
+          const result = await searchIndex(rawQuery, 10);
+          const matches = kindHint ? result.results.filter((item) => item.kind === kindHint) : result.results;
+          if (!result.ok) {
+            const content = `Yerel dosya indeksi kullanılamıyor.\n\n${result.message ?? "Masaüstü uygulamasındaki Dosyalar modülünden tarama başlatabilirsin."}`;
+            appendAssistant(content, { error: true, action: "dosya" });
+            voice.speak("Yerel dosya indeksi şu anda kullanılamıyor.");
+          } else if (!matches.length) {
+            const content = `**${query}** için izin verilen klasörlerde sonuç bulunamadı.\n\nDosyalar modülünden indeksi yenileyebilir veya klasör izinlerini genişletebilirsin.`;
+            appendAssistant(content, { action: "dosya" });
+            voice.speak(`${query} için yerel indekste sonuç bulamadım.`);
+          } else if (isOpen && matches.length === 1) {
+            const target = matches[0];
+            const opened = await openIndexed(target);
+            const content = opened.ok
+              ? `**${target.name}** açıldı.\n\n\`${target.path}\``
+              : `${target.name} açılamadı.\n\n${opened.message ?? ""}`;
+            appendAssistant(content, { error: !opened.ok, action: "dosya" });
+            voice.speak(
+              opened.ok
+                ? `${target.name} açıldı.`
+                : `${target.name} açılamadı. ${opened.message ?? ""}`
+            );
+          } else if (isOpen && matches.length > 1) {
+            setTab("files");
+            const exact = matches.find(
+              (item) => item.name.toLocaleLowerCase("tr-TR").replace(/\.[^.]+$/, "") === query.toLocaleLowerCase("tr-TR")
+            );
+            if (exact) {
+              const opened = await openIndexed(exact);
+              const content = opened.ok
+                ? `**${exact.name}** açıldı.\n\n\`${exact.path}\``
+                : `${exact.name} açılamadı. ${opened.message ?? ""}`;
+              appendAssistant(content, { error: !opened.ok, action: "dosya" });
+              voice.speak(opened.ok ? `${exact.name} açıldı.` : `${exact.name} açılamadı.`);
+            } else {
+              const list = matches
+                .slice(0, 5)
+                .map((item, index) => `${index + 1}. **${item.name}** — \`${item.path}\``)
+                .join("\n");
+              const content = `**${query}** için ${matches.length} eşleşme var. Dosyalar modülünde seçebilirsin:\n\n${list}`;
+              appendAssistant(content, { action: "dosya" });
+              voice.speak(`${query} için ${matches.length} sonuç buldum. Dosyalar modülünde listeledim.`);
+            }
+          } else {
+            setTab("files");
+            const list = matches
+              .slice(0, 6)
+              .map((item, index) => `${index + 1}. **${item.name}** — \`${item.path}\``)
+              .join("\n");
+            const content = `Yerel indekste **${query}** için ${matches.length} sonuç:\n\n${list}`;
+            appendAssistant(content, { action: "dosya" });
+            voice.speak(`${query} için ${matches.length} sonuç buldum.`);
+          }
+        } else {
+          // "Uyku" ends the session but the wake-word listener stays alive.
+          if (local.action?.kind === "sleep") voice.endSession();
+          appendAssistant(local.reply);
+          voice.speak(local.reply);
+        }
+      } finally {
+        thinkingRef.current = false;
+        setThinking(false);
+      }
+      return;
+    }
+
+    setThinking(true);
+    const streamId = uid();
+    setChat((prev) => [...prev, { id: streamId, role: "assistant", content: "", at: Date.now() }]);
+    let spokenBuffer = "";
+    const flushCompleteSentences = (full: string, force = false) => {
+      spokenBuffer += full;
+      const parts = spokenBuffer.split(/(?<=[.!?…])\s+|\n+/);
+      if (force) {
+        const rest = parts.join(" ").trim();
+        spokenBuffer = "";
+        if (rest) voice.enqueueSpeech(rest);
+        return;
+      }
+      if (parts.length < 2) return;
+      spokenBuffer = parts.pop() ?? "";
+      const ready = parts.join(" ").trim();
+      if (ready) voice.enqueueSpeech(ready);
+    };
+    try {
+      const result = await streamChatCompletion(settings, history, nextMemories, {
+        onDelta: (delta, full) => {
+          setChat((prev) => prev.map((m) => (m.id === streamId ? { ...m, content: full } : m)));
+          flushCompleteSentences(delta);
+        },
+      });
+      setChat((prev) => prev.map((m) => (m.id === streamId ? { ...m, content: result.content } : m)));
+      flushCompleteSentences("", true);
+      reportConnection(true);
+      pushActivity(
+        "MOG yanıtı",
+        `${PROVIDERS[settings.provider].label} · streaming · ilk token ${result.firstTokenMs} ms`,
+        "ok"
+      );
+    } catch (error) {
+      const message =
+        error instanceof AIClientError
+          ? error.userMessage
+          : "Yapay zekâ yanıtı alınamadı. Sağlayıcı ayarlarını kontrol et.";
+      reportConnection(false);
+      setChat((prev) =>
+        prev.map((m) =>
+          m.id === streamId
+            ? {
+                ...m,
+                content: message,
+                error: true,
+              }
+            : m
+        )
+      );
+      pushActivity("Yapay zekâ hatası", message.slice(0, 90), "error");
+    } finally {
+      thinkingRef.current = false;
+      setThinking(false);
+    }
+  };
+
+  sendRef.current = (text: string) => {
+    void sendMessage(text);
+  };
+
+  const resetAll = () => {
+    voice.stopListening();
+    try {
+      Object.values(STORAGE).forEach((key) => localStorage.removeItem(key));
+      sessionStorage.removeItem(SESSION_KEY_STORE);
+      sessionStorage.removeItem(TTS_SESSION_KEY_STORE);
+      sessionStorage.removeItem(HEADERS_SESSION_STORE);
+      localStorage.removeItem(LOCAL_KEY_STORE);
+      localStorage.removeItem(TTS_LOCAL_KEY_STORE);
+    } catch {
+      /* noop */
+    }
+    if (window.mogAPI?.clearMemory) {
+      void window.mogAPI.clearMemory().catch(() => undefined);
+    }
+    if (window.mogAPI?.deleteApiKey) {
+      void window.mogAPI.deleteApiKey().catch(() => undefined);
+    }
+    if (window.mogAPI?.deleteSecret) {
+      void window.mogAPI.deleteSecret("ai-key").catch(() => undefined);
+      void window.mogAPI.deleteSecret("tts-key").catch(() => undefined);
+    }
+    setSettings(DEFAULT_SETTINGS);
+    setChat([createWelcomeMessage("tr-TR")]);
+    setMemories([]);
+    setActivity([]);
+    setResearch({ query: "", answer: "", sources: [], status: "idle" });
+    setTab("chat");
+    notify("MOG sıfırlandı. Tüm yerel kayıtlar silindi.", "success");
+  };
+
+  const providerStatus = providerState(settings);
+  const reportConnection = (ok: boolean) => setConnection(ok ? "verified" : "failed");
+
+  return (
+    <MogContext.Provider
+      value={{
+        settings,
+        updateSettings,
+        setProvider,
+        toggleAlwaysOnTop,
+        chat,
+        thinking,
+        sendMessage,
+        clearChat,
+        memories,
+        addMemory,
+        removeMemory,
+        togglePinMemory,
+        clearMemories,
+        activity,
+        tab,
+        setTab,
+        voice,
+        bridge,
+        stats,
+        statsError,
+        online,
+        research,
+        runResearch,
+        resetResearch,
+        openApp,
+        openUrl,
+        proposeVolume,
+        proposePath,
+        approval,
+        approveAction,
+        cancelApproval,
+        notify,
+        toast,
+        resetAll,
+        providerStatus,
+        connection,
+        reportConnection,
+        indexInfo,
+        indexBusy,
+        indexError,
+        scanIndex,
+        stopIndexScan,
+        configureIndex,
+        chooseIndexRoots,
+        searchIndex,
+        openIndexed,
+        revealIndexed,
+        proposeIndexTrash,
+        proposeIndexMove,
+        toggleAutoLaunch,
+      }}
+    >
+      {children}
+    </MogContext.Provider>
+  );
+}
+
+export function useMog(): MogContextValue {
+  const value = useContext(MogContext);
+  if (!value) throw new Error("useMog must be used within MogProvider");
+  return value;
+}
