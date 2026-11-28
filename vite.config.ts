@@ -16,4 +16,10 @@ export default defineConfig({
       "@": path.resolve(__dirname, "src"),
     },
   },
+  // Render alan adından önizleme erişimine izin ver.
+  preview: {
+    host: "0.0.0.0",
+    port: 10000,
+    allowedHosts: ["mog-ai-qdu3.onrender.com"],
+  },
 });
