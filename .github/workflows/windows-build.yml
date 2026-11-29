@@ -171,17 +171,21 @@ jobs:
         continue-on-error: true
         run: npx electron-builder install-app-deps
 
-      - name: Apply requested version
+      - name: Apply requested version and verify packaging config
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $pkg = Get-Content "desktop/package.json" -Raw | ConvertFrom-Json
-          if ($pkg.version -ne $env:VERSION) {
-            $pkg.version = $env:VERSION
-            $pkg | ConvertTo-Json -Depth 30 | Set-Content "desktop/package.json" -Encoding utf8
-            Write-Host "desktop/package.json sürümü $($env:VERSION) olarak ayarlandı."
-          }
+          # JSON'u PowerShell ConvertTo-Json ile yeniden yazmak yerine Node
+          # kullan: repository/homepage/author gibi Electron Builder'ın
+          # ihtiyaç duyduğu alanlar birebir korunur.
+          node -e "const fs=require('fs');const f='desktop/package.json';const p=JSON.parse(fs.readFileSync(f,'utf8'));p.version=process.env.VERSION;fs.writeFileSync(f,JSON.stringify(p,null,2)+'\n');console.log('desktop/package.json sürümü '+p.version+' olarak ayarlandı.');"
+          if ($LASTEXITCODE -ne 0) { throw "desktop/package.json sürümü güncellenemedi (exit $LASTEXITCODE)." }
+          $global:LASTEXITCODE = 0
+
+          # .git/config algılamasına düşmeden önce yayıncı bilgisini doğrula.
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('desktop/package.json','utf8'));const url=(p.repository&&(typeof p.repository==='string'?p.repository:p.repository.url))||'';if(!/simsekemirhan\/MOG-AI/i.test(url)){throw new Error('desktop/package.json repository simsekemirhan/MOG-AI değil: '+url)};const y=fs.readFileSync('desktop/electron-builder.yml','utf8');for(const re of [/provider:\s*github/,/owner:\s*simsekemirhan/,/repo:\s*MOG-AI/,/channel:\s*latest/]){if(!re.test(y)){throw new Error('electron-builder.yml publish yapılandırması eksik: '+re)}};console.log('Yayıncı doğrulandı: github/simsekemirhan/MOG-AI · channel=latest');"
+          if ($LASTEXITCODE -ne 0) { throw "Yayıncı yapılandırması doğrulanamadı (exit $LASTEXITCODE)." }
+          $global:LASTEXITCODE = 0
 
       - name: Build Windows x64 NSIS installer
         working-directory: desktop
@@ -190,9 +194,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Continue"
+          # --publish never: EXE yalnızca üretilir. latest.yml/app-update.yml
+          # gibi güncelleme meta verisi publish bloğundaki channel=latest ile
+          # üretilir; yükleme ayrı Release adımında `gh release upload` ile
+          # yapılır. Böylece "channel" null hatası ve çift yayın oluşmaz.
           npx electron-builder --win nsis --x64 --config electron-builder.yml --publish never
           if ($LASTEXITCODE -ne 0) { throw "electron-builder başarısız (exit $LASTEXITCODE)." }
           $global:LASTEXITCODE = 0
+
+          if (!(Test-Path "release/MOG-AI-Setup.exe")) {
+            throw "Beklenen kurulum dosyası üretilmedi: desktop/release/MOG-AI-Setup.exe"
+          }
+          if (Test-Path "release/latest.yml") {
+            Write-Host "Güncelleme meta verisi üretildi: release/latest.yml"
+          }
 
       - name: Verify installer and write SHA-256
         id: verify
