@@ -62,17 +62,19 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           $version = ""
-          if ($env:INPUT_VERSION) {
-            $version = $env:INPUT_VERSION.Trim().TrimStart("v")
+          $inputVersion = "$env:INPUT_VERSION".Trim()
+          if ($inputVersion) {
+            $version = $inputVersion.TrimStart("v").Trim()
           } elseif ($env:REF_TYPE -eq "tag" -and $env:REF_NAME -like "v*") {
-            $version = $env:REF_NAME.TrimStart("v")
+            $version = $env:REF_NAME.TrimStart("v").Trim()
           } else {
-            $version = (Get-Content "desktop/package.json" -Raw | ConvertFrom-Json).version
+            $version = "$((Get-Content "desktop/package.json" -Raw | ConvertFrom-Json).version)".Trim()
           }
           if ($version -notmatch '^\d+\.\d+\.\d+$') {
             throw "Geçersiz sürüm: '$version'. 1.2.3 biçiminde olmalı."
           }
-          $publish = if ($env:INPUT_PUBLISH) { $env:INPUT_PUBLISH } else { "true" }
+          $publish = "$env:INPUT_PUBLISH".Trim().ToLowerInvariant()
+          if ($publish -notin @("true", "false")) { $publish = "true" }
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "tag=v$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "publish=$publish" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
@@ -80,24 +82,66 @@ jobs:
 
       - name: Check release tag safety
         if: steps.meta.outputs.publish == 'true'
+        # Bu adım BİLGİLENDİRİCİDİR: etiketin yokluğu veya git'in beklenmedik
+        # bir çıktısı EXE derlemesini asla durdurmamalıdır. Her durumda 0 ile
+        # çıkar; asıl engelleyici güvenlik kontrolü "Publish GitHub Release"
+        # adımındadır ve yalnızca gerçek etiket çakışmasında durur.
+        continue-on-error: true
+        shell: pwsh
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           SHA: ${{ github.sha }}
         run: |
-          $tagCommit = git rev-list -n 1 "refs/tags/$env:TAG" 2>$null
-          if ($LASTEXITCODE -eq 0 -and $tagCommit) {
-            if ($tagCommit.Trim() -ne $env:SHA) {
-              throw "$env:TAG etiketi başka bir commit'e işaret ediyor. Aynı sürüm numarasını yeniden kullanma; sürümü artır."
-            }
-            Write-Host "Etiket mevcut ve doğru commit'te: $env:TAG"
-          } else {
-            Write-Host "Etiket yok; publish adımında oluşturulacak: $env:TAG"
+          $ErrorActionPreference = "Continue"
+          if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+            $PSNativeCommandUseErrorActionPreference = $false
           }
+
+          $tag = "$env:TAG".Trim()
+          $sha = "$env:SHA".Trim()
+
+          if (-not $tag) {
+            Write-Host "::notice::Etiket adı boş; etiket ön kontrolü atlandı."
+            exit 0
+          }
+
+          # --quiet: etiket yoksa stderr üretmez. Böylece "etiket yok" normal
+          # bir sonuçtur ve hata gibi görünmez.
+          $existing = ""
+          try {
+            $existing = (& git rev-parse --verify --quiet "refs/tags/$tag^0" 2>$null | Select-Object -First 1)
+          } catch {
+            $existing = ""
+          }
+          $global:LASTEXITCODE = 0
+          $existing = "$existing".Trim()
+
+          if (-not $existing) {
+            Write-Host "::notice::Etiket bulunamadı: $tag. Bu normal bir durumdur; build devam eder, Release adımı etiketi tested commit üzerinde oluşturur."
+            exit 0
+          }
+
+          if ($existing -ne $sha) {
+            # Burada hata üretmiyoruz: adım bilgilendirici olduğu için uyarı
+            # verip 0 ile çıkıyor. Publish adımı aynı kontrolü mutasyon
+            # öncesinde tekrar eder ve yanlış commit'i yayınlamaz.
+            Write-Host "::warning::Etiket çakışması: $tag -> $existing, bu çalışma -> $sha. Aynı sürüm numarasını yeniden kullanma; sürümü artır."
+            exit 0
+          }
+
+          Write-Host "Etiket mevcut ve doğru commit'te: $tag -> $existing"
+          exit 0
 
       - name: Build web UI
         run: |
+          # Native komutların başarısızlığını açıkça denetle; son komutun
+          # gölgelemesine bırakma.
+          $ErrorActionPreference = "Continue"
           npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "npm ci başarısız (exit $LASTEXITCODE)." }
           npm run build
+          if ($LASTEXITCODE -ne 0) { throw "Arayüz derlemesi başarısız (exit $LASTEXITCODE)." }
+          $global:LASTEXITCODE = 0
 
       - name: Prepare renderer payload
         run: |
@@ -116,7 +160,11 @@ jobs:
         working-directory: desktop
         env:
           npm_config_ignore_scripts: "true"
-        run: npm ci --no-audit --no-fund
+        run: |
+          $ErrorActionPreference = "Continue"
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "desktop npm ci başarısız (exit $LASTEXITCODE)." }
+          $global:LASTEXITCODE = 0
 
       - name: Rebuild native modules for Electron
         working-directory: desktop
@@ -127,6 +175,7 @@ jobs:
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
+          $ErrorActionPreference = "Stop"
           $pkg = Get-Content "desktop/package.json" -Raw | ConvertFrom-Json
           if ($pkg.version -ne $env:VERSION) {
             $pkg.version = $env:VERSION
@@ -139,7 +188,11 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
           GH_TOKEN: ${{ github.token }}
-        run: npx electron-builder --win nsis --x64 --config electron-builder.yml --publish never
+        run: |
+          $ErrorActionPreference = "Continue"
+          npx electron-builder --win nsis --x64 --config electron-builder.yml --publish never
+          if ($LASTEXITCODE -ne 0) { throw "electron-builder başarısız (exit $LASTEXITCODE)." }
+          $global:LASTEXITCODE = 0
 
       - name: Verify installer and write SHA-256
         id: verify
@@ -183,32 +236,112 @@ jobs:
 
       - name: Publish GitHub Release
         if: steps.meta.outputs.publish == 'true'
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $tagCommit = git rev-list -n 1 "refs/tags/$env:TAG" 2>$null
-          if ($LASTEXITCODE -ne 0 -or -not $tagCommit) {
-            git tag "$env:TAG" "$env:GITHUB_SHA"
-            if ($LASTEXITCODE -ne 0) { throw "Etiket oluşturulamadı: $env:TAG" }
-            git push origin "$env:TAG"
-            if ($LASTEXITCODE -ne 0) { throw "Etiket push edilemedi: $env:TAG" }
-          } elseif ($tagCommit.Trim() -ne $env:GITHUB_SHA) {
-            throw "$env:TAG etiketi başka bir commit'e işaret ediyor ($($tagCommit.Trim())). Aynı sürüm numarasını yeniden kullanma; sürümü artır."
+          # gh/git "bulunamadı" yanıtları beklenen akıştır. Her gerçek hata
+          # $LASTEXITCODE ile açıkça denetlenir. Etiket yoksa oluşturulur.
+          $ErrorActionPreference = "Continue"
+          if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+            $PSNativeCommandUseErrorActionPreference = $false
           }
-          gh release view $env:TAG *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $env:TAG --verify-tag --title "MOG AI v$env:VERSION" --generate-notes
-            if ($LASTEXITCODE -ne 0) { throw "GitHub Release oluşturulamadı." }
+
+          $tag = "$env:TAG".Trim()
+          $sha = "$env:SHA".Trim()
+          $repo = "$env:REPO".Trim()
+          $version = "$env:VERSION".Trim()
+
+          if (-not $tag) { throw "Etiket adı boş; yayın yapılamaz." }
+
+          function Assert-LastExit([string]$Context) {
+            if ($LASTEXITCODE -ne 0) { throw "$Context (exit $LASTEXITCODE)." }
+          }
+
+          # 1) Uzak etiketleri tazele. Etiket yoksa fetch yine 0 döner.
+          git fetch --tags --force *> $null
+          Assert-LastExit "Etiketler getirilemedi"
+
+          # 2) Yerel ve uzak etiketi AYRI doğrula. Böylece "yerelde var,
+          # uzakta yok" veya tersi durumlar 128 ile patlamaz.
+          $localCommit = ""
+          try {
+            $localCommit = (& git rev-parse --verify --quiet "refs/tags/$tag^0" 2>$null | Select-Object -First 1)
+          } catch {
+            $localCommit = ""
+          }
+          $global:LASTEXITCODE = 0
+          $localCommit = "$localCommit".Trim()
+
+          $remoteTagLine = ""
+          try {
+            $remoteTagLine = (& git ls-remote --tags origin "refs/tags/$tag" 2>$null | Select-Object -First 1)
+          } catch {
+            $remoteTagLine = ""
+          }
+          $global:LASTEXITCODE = 0
+          $remoteTagLine = "$remoteTagLine".Trim()
+          $remoteExists = [bool]$remoteTagLine
+
+          # Güvenlik: iki taraftan biri farklı commit gösteriyorsa mutasyon yok.
+          if ($localCommit -and $localCommit -ne $sha) {
+            throw "$tag etiketi başka bir commit'e işaret ediyor ($localCommit). Bu çalışma $sha. Aynı sürüm numarasını yeniden kullanma; workflow'daki version alanına yeni bir sürüm yaz."
+          }
+
+          if ($localCommit -and $localCommit -eq $sha) {
+            if (-not $remoteExists) {
+              git push origin "refs/tags/$tag"
+              Assert-LastExit "Yerel etiket uzak depoya push edilemedi: $tag"
+              Write-Host "Etiket uzak depoya gönderildi: $tag -> $sha"
+            } else {
+              Write-Host "Etiket mevcut ve doğru commit'te: $tag -> $sha"
+            }
+          } elseif (-not $localCommit) {
+            if ($remoteExists) {
+              # Fetch sonrası hâlâ yerelde yoksa etiketi güvenle doğrulayamıyoruz.
+              throw "Uzak depoda $tag etiketi var ancak yerel doğrulama için getirilemedi. Workflow'u yeniden çalıştır; sorun sürerse sürümü artır."
+            }
+            git tag "$tag" "$sha"
+            Assert-LastExit "Etiket oluşturulamadı: $tag"
+            git push origin "refs/tags/$tag"
+            Assert-LastExit "Etiket push edilemedi: $tag"
+            Write-Host "Etiket oluşturuldu ve push edildi: $tag -> $sha"
+          }
+
+          # 3) Release var mı? Yoksa oluştur. 404 beklenen durumdur.
+          $releaseExists = $false
+          try {
+            gh release view "$tag" --repo "$repo" --json tagName *> $null
+            $releaseExists = ($LASTEXITCODE -eq 0)
+          } catch {
+            $releaseExists = $false
+          }
+          $global:LASTEXITCODE = 0
+
+          if (-not $releaseExists) {
+            gh release create "$tag" --repo "$repo" --verify-tag --title "MOG AI v$version" --generate-notes
+            Assert-LastExit "GitHub Release oluşturulamadı"
+            Write-Host "GitHub Release oluşturuldu: $tag"
           } else {
-            Write-Host "Mevcut GitHub Release güncellenecek: $env:TAG"
+            Write-Host "Mevcut GitHub Release güncellenecek: $tag"
           }
-          gh release upload $env:TAG "desktop/release/MOG-AI-Setup.exe" "desktop/release/SHA256SUMS.txt" --clobber
-          if ($LASTEXITCODE -ne 0) { throw "Kurulum dosyası Release'e yüklenemedi." }
-          gh release edit $env:TAG --draft=false --latest
-          if ($LASTEXITCODE -ne 0) { throw "Release yayınlanamadı." }
+
+          # 4) Asset'leri yükle/yenile, Release'i yayınla.
+          gh release upload "$tag" `
+            "desktop/release/MOG-AI-Setup.exe" `
+            "desktop/release/SHA256SUMS.txt" `
+            --repo "$repo" --clobber
+          Assert-LastExit "Kurulum dosyası Release'e yüklenemedi"
+
+          gh release edit "$tag" --repo "$repo" --draft=false --latest
+          Assert-LastExit "Release yayınlanamadı"
+
+          Write-Host "Yayın hazır: https://github.com/$repo/releases/download/$tag/MOG-AI-Setup.exe"
+          exit 0
 
       - name: Write run summary
         if: always()
