@@ -3,6 +3,15 @@
 Son güncelleme: 28.11.2026
 Sürüm: 3.0.0 (web + yerel servis) · masaüstü köprüsü v3.0.0 · yayın hattı v3.1
 
+## 3.5 güncellemesi — “Check release tag safety” exit code düzeltmesi
+
+- **Kök neden:** `git rev-list -n 1 refs/tags/<tag>` etiket yokken stderr’e hata yazıp `128` ile çıkıyordu. GitHub’ın `pwsh` sarmalayıcısı adımı `$LASTEXITCODE` ile bitirdiği için iş mantığı doğru olsa da adım başarısız sayılıyordu.
+- **Düzeltme:** Varlık kontrolü stderr üretmeyen ve etiket yokken `0` dönen `git tag --list` ile yapılıyor. `rev-list` yalnızca etiket varsa çağrılıyor. Etiket yokluğu normal akış; başarılı yol `$global:LASTEXITCODE = 0` + `exit 0`. Etiket varsa ve SHA farklıysa güvenlik kontrolü aynen `throw` ediyor.
+- `Publish GitHub Release` adımı da aynı şekilde stderr’e duyarlı probe’lardan arındırıldı: `gh api` 404’ü beklenen akış, `$ErrorActionPreference = Continue`, her `git`/`gh` çağrısından hemen sonra açık `$LASTEXITCODE` denetimi ve başarıda `exit 0`. Etiket yoksa tested commit’te oluşturulup push edilir; Release yoksa yaratılır; asset `--clobber` ile yüklenir; `--latest` yapılır.
+- Build adımları sağlamlaştırıldı: `npm ci`, `npm run build`, `electron-builder` çıkış kodları açıkça denetleniyor (`$LASTEXITCODE`), başarıda sıfırlanıyor.
+- **Test:** PowerShell 7.7 ile runner sarmalayıcısı taklit edilerek dört senaryo: etiket yok → 0, aynı commit → 0, çakışan etiket → 1; publish sırasıyla etiket+Release yokken create/push/upload/edit → 0, yeniden çalıştırmada upload/edit → 0, çakışan etikette `gh` çağrısı yapılmadan → 1. Sürüm çözümleme: branch/3.0.0, manuel v3.0.1 + publish=false, tag v3.0.2, geçersiz sürüm → 1.
+- YAML parse ve actionlint temiz; `npm run build` ve `npx tsc --noEmit` başarılı. Gerçek Windows runner’da EXE üretimi kullanıcı tarafından çalıştırılmalı.
+
 ## 3.4 güncellemesi — Tek workflow ile Windows build & GitHub Release
 
 - [x] İstenen dosya oluşturuldu: **`.github/workflows/windows-build.yml`** (workflow adı: **Windows Build & Release**). Eski/çift tetiklemeli `build-windows.yml` kaldırıldı.

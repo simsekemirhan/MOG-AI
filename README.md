@@ -65,6 +65,12 @@ git push origin v3.0.1
 
 Workflow sürümü etiketten alır. Aynı etiket farklı bir commit’e işaret ediyorsa workflow bilinçli olarak **durur**; aynı sürüm numarasını yeniden kullanma, sürümü artır.
 
+**Etiket yokluğu normal bir durumdur.** `Check release tag safety` adımı etiketi `git tag --list` ile (stderr üretmeyen, bulunamazsa `0` dönen komut) kontrol eder; etiket yoksa build devam eder ve `Publish GitHub Release` adımı etiketi tested commit üzerinde oluşturur. GitHub runner’ın PowerShell sarmalayıcısı adımı `$LASTEXITCODE` ile bitirdiği için başarılı yol açıkça `exit 0` yapar. Etiket başka bir commit’e işaret ediyorsa adım `throw` ile hata verir; bu güvenlik kontrolü korunmuştur.
+
+**Sürüm önceliği:** manuel `version` girdisi → `v*` tag adı → `desktop/package.json`. Sürüm `1.2.3` biçiminde olmalıdır. `publish=false` seçildiğinde Release atlanır, EXE yalnızca Actions artifact’i olarak üretilir.
+
+**Hata giderme:** Workflow günlüğünde `native command exited with code 128` veya etiket kontrolünde `exit code 1` görürsen dosyanın bu sürümünü kullandığını doğrula (`.github/workflows/windows-build.yml`). Güncel sürüm etiket yokluğunu hata saymaz; PowerShell çıkış kodunu sıfırlar. Build adımları da her native komutun (`npm ci`, `npm run build`, `electron-builder`) çıkış kodunu açıkça denetler.
+
 Ön koşullar:
 - GitHub → Settings → Actions → General → **Workflow permissions: Read and write**.
 - Repo sahibi olmalısın (Release oluşturma ve tag push izni gerekir).
