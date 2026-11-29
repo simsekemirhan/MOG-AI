@@ -128,6 +128,9 @@ jobs:
           node desktop/scripts/make-icon.cjs --verify
           if ($LASTEXITCODE -ne 0) { throw "ICO doğrulanamadı: desktop/assets/icon.ico" }
           $global:LASTEXITCODE = 0
+          node desktop/scripts/verify-installer.cjs --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Yol normalizasyon testi başarısız: $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
           Write-Host "Ön kontrol tamam: kaynaklar, ikon ve yayıncı ayarları hazır."
 
       - name: Install and verify root dependencies
@@ -220,35 +223,33 @@ jobs:
           $exe = "desktop/release/MOG-AI-Setup.exe"
           if (!(Test-Path $exe)) { throw "Kurulum dosyası bulunamadı: $exe" }
 
+          # 1) PE başlığı ve boyut
           $bytes = (Get-Item $exe).Length
           if ($bytes -lt 40MB) { throw "Kurulum dosyası beklenenden küçük: $bytes bayt" }
-
           $stream = [System.IO.File]::OpenRead((Resolve-Path $exe))
           $magic = [byte[]]::new(2)
           [void]$stream.Read($magic, 0, 2)
           $stream.Close()
           if ($magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) { throw "Geçerli Windows PE değil (MZ yok)." }
 
-          $unpacked = "desktop/release/win-unpacked"
-          $asar = Join-Path $unpacked "resources/app.asar"
-          $renderer = Join-Path $unpacked "resources/renderer/index.html"
-          $exeFile = Join-Path $unpacked "MOG AI.exe"
-          if (!(Test-Path $exeFile)) { throw "Electron çalıştırılabilir dosyası eksik: MOG AI.exe" }
-          if (!(Test-Path $asar) -or (Get-Item $asar).Length -lt 500KB) { throw "app.asar eksik veya çok küçük." }
-          if (!(Test-Path $renderer)) { throw "Paketlenmiş arayüz eksik: resources/renderer/index.html" }
-          if (!(Test-Path "desktop/release/win-unpacked/resources/assets/icon.png")) {
-            throw "Tray/uygulama ikonu pakette eksik: resources/assets/icon.png"
-          }
-          if (!(Test-Path "desktop/release/win-unpacked/resources/assets/icon.ico")) {
-            throw "Windows ikonu pakette eksik: resources/assets/icon.ico"
-          }
-          if ((Get-Item $renderer).Length -lt 100KB) { throw "Paketlenmiş arayüz beklenenden küçük." }
-
-          # asar içeriğini kurulu @electron/asar API'siyle doğrula (ağ yok).
-          node -e "const fs=require('fs');const a=require('./desktop/node_modules/@electron/asar');const base='desktop/release/win-unpacked/resources/';const entries=a.listPackage(base+'app.asar');const need=['/main.cjs','/preload.cjs','/local-server.cjs','/indexer.cjs','/edge-tts.cjs'];const missing=need.filter(x=>!entries.includes(x));if(missing.length)throw new Error('app.asar eksik dosyalar: '+missing.join(','));const renderer=base+'renderer/index.html';if(!fs.existsSync(renderer))throw new Error('renderer/index.html paket içinde yok');if(fs.statSync(renderer).size<100000)throw new Error('renderer/index.html çok küçük');console.log('app.asar ve renderer doğrulandı:',entries.length,'girdi');"
-          if ($LASTEXITCODE -ne 0) { throw "Paket içerik doğrulaması başarısız: $LASTEXITCODE" }
+          # 2) Asar/eşleme yollarını platform-bağımsız script doğrular.
+          # Windows'ta asar API yolları "\\main.cjs" döndürür; script bunları
+          # normalize eder ve statFile ile ikinci kez teyit eder.
+          node desktop/scripts/verify-installer.cjs --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Yol normalizasyon testi başarısız: $LASTEXITCODE" }
           $global:LASTEXITCODE = 0
 
+          node desktop/scripts/verify-installer.cjs --unpacked "desktop/release/win-unpacked" --exe $exe
+          if ($LASTEXITCODE -ne 0) { throw "Kurulum içeriği doğrulanamadı: $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
+
+          # Windows asar yolları "\\main.cjs" biçimindedir; aynı doğrulamayı
+          # ters eğik çizgiyle simüle ederek regresyonu kalıcı olarak engelle.
+          node desktop/scripts/verify-installer.cjs --simulate-windows --unpacked "desktop/release/win-unpacked" --exe $exe
+          if ($LASTEXITCODE -ne 0) { throw "Ters eğik çizgi doğrulaması başarısız: $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
+
+          # 3) SHA-256
           $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$sha  MOG-AI-Setup.exe" | Set-Content "desktop/release/SHA256SUMS.txt" -Encoding utf8
           "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
