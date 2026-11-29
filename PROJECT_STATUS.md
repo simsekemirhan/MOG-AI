@@ -10,9 +10,9 @@ Sürüm: 3.0.0 (web + yerel servis) · masaüstü köprüsü v3.0.0 · yayın ha
 - [x] **`desktop/scripts/verify-packaging.cjs`** eklendi: tüm zorunlu kaynak/yapılandırma dosyalarını, `files` ve `extraResources` yollarını, `repository`/`version`/`--publish never` ve `publish/channel` alanlarını tek seferde denetler; eksikleri toplu raporlar; ICO'yu gerektiğinde üretir.
 - [x] `desktop/package.json`: `prepare:icon`, `verify:packaging` eklendi; `dist:win`/`dist:dir` artık sırasıyla ikon doğrulama + paketleme ön kontrolü + electron-builder çalıştırır.
 - [x] `.github/workflows/windows-build.yml`: `Preflight — verify all required files` adımı eklendi; bağımlılıklardan önce kaynak kontrolü ve ICO doğrulama, build sonrasında tam kontrol yapar. 15 adım, YAML + actionlint temiz.
-- [x] **Gerçek build:** `npm run dist:win` (Electron Builder 25.1.8 + Wine 8.0, GH_TOKEN yok) → exit 0. `MOG-AI-Setup.exe` **87.012.995 bayt**, PE `MZ`, SHA-256 `935317f7a92de0ade444cde0775516b413e7754429b16450604cb910ecb6f4e3`. Paket içinde `MOG AI.exe`, `app.asar` (main/preload/local-server/indexer/edge-tts), `renderer/index.html`, `assets/icon.png + icon.ico`, `app-update.yml`, `latest.yml` doğrulandı.
+- [x] **Gerçek build:** `npm run dist:win` (Electron Builder 25.1.8 + Wine 8.0, GH_TOKEN yok) → exit 0. `MOG-AI-Setup.exe` **87.016.625 bayt**, PE `MZ`, SHA-256 `5201771251dfb4cfca1e328b03d8b3c580ff5773f90acb6bc70022893428f33d`. Paket içinde `MOG AI.exe`, `app.asar` (main/preload/local-server/indexer/edge-tts), `renderer/index.html`, `assets/icon.png + icon.ico`, `app-update.yml`, `latest.yml` doğrulandı.
 - [x] Eksik dosya testi: `indexer.cjs` ve `edge-tts.cjs` geçici olarak kaldırıldığında doğrulayıcı ikisini de **tek çıktıda** listeledi ve exit 1 verdi; geri konunca exit 0.
-- [x] Render indirme testi: `/download/windows` 200, 87.012.995 bayt, attachment; indirilen dosyanın SHA-256'sı eşleşti. `/api/version` `available:true`, `/download/windows/sha256` doğru.
+- [x] Render indirme testi: `/download/windows` 200, 87.016.625 bayt, attachment; indirilen dosyanın SHA-256'sı eşleşti. `/api/version` `available:true`, `/download/windows/sha256` doğru.
 - [x] `npm ci` (kök + desktop), `npm run build`, `npx tsc --noEmit`, YAML/actionlint temiz.
 - [ ] Kurulum gerçek Windows makinede çalıştırılmadı; depodaki EXE Linux'ta üretildi, SQLite ABI'si nedeniyle JSON hafıza yedeği kullanılır. Windows-native sürüm GitHub Actions çıktısıdır.
 - [ ] Kod imzalama sertifikası yok; SmartScreen uyarısı beklenir.
@@ -28,8 +28,8 @@ Sürüm: 3.0.0 (web + yerel servis) · masaüstü köprüsü v3.0.0 · yayın ha
   - Native komut stderr'i için `$PSNativeCommandUseErrorActionPreference=false`; `GITHUB_OUTPUT` zorunlu.
   - Gerçek doğrulama: PE `MZ`, >40 MB, `MOG AI.exe`, `app.asar`, renderer ve asar içeriği.
   - Publish: etiket yoksa oluştur, varsa çakışmayı yalnızca uyarı olarak işle; Release oluştur/güncelle; EXE + SHA256 yükle; API'den asset doğrula.
-- [x] **Gerçek NSIS build:** Electron Builder 25.1.8 + Wine 8.0, `.git` yok, GH_TOKEN yok → exit 0. `public/downloads/MOG-AI-Setup.exe` **87,012,995 bayt**, PE `MZ`, SHA-256 `935317f7a92de0ade444cde0775516b413e7754429b16450604cb910ecb6f4e3`. Paket içinde `MOG AI.exe`, `resources/app.asar` (339 girdi: main/preload/local-server/indexer/edge-tts), `resources/renderer/index.html`, `app-update.yml` (owner/repo/channel) ve `latest.yml` doğrulandı.
-- [x] **Render indirme testi:** `/api/version` `available:true`; `/download/windows` 200 + `attachment; filename="MOG-AI-Setup.exe"`, 87.012.995 bayt, indirilen dosyanın SHA-256'sı eşleşti; `/download/windows/sha256` doğru özeti döndürdü; `/healthz` 200.
+- [x] **Gerçek NSIS build:** Electron Builder 25.1.8 + Wine 8.0, `.git` yok, GH_TOKEN yok → exit 0. `public/downloads/MOG-AI-Setup.exe` **87.016.625 bayt**, PE `MZ`, SHA-256 `5201771251dfb4cfca1e328b03d8b3c580ff5773f90acb6bc70022893428f33d`. Paket içinde `MOG AI.exe`, `resources/app.asar` (339 girdi: main/preload/local-server/indexer/edge-tts), `resources/renderer/index.html`, `app-update.yml` (owner/repo/channel) ve `latest.yml` doğrulandı.
+- [x] **Render indirme testi:** `/api/version` `available:true`; `/download/windows` 200 + `attachment; filename="MOG-AI-Setup.exe"`, 87.016.625 bayt, indirilen dosyanın SHA-256'sı eşleşti; `/download/windows/sha256` doğru özeti döndürdü; `/healthz` 200.
 - [x] Workflow adımları gerçek PowerShell 7.7 ile test edildi: sürüm çözümleme (varsayılan 3.0.0, açık 3.0.0), etiket yok senaryosu exit 0, sürüm/yayıncı doğrulaması (yanlış repo/eksik ikon → exit 1), verify adımı exit 0 ve doğru SHA/size output'ları, publish adımı eksik etiket/Release, mevcut Release ve çakışan etiket senaryolarında exit 0.
 - [x] `npm ci`, `npm run build`, `npx tsc --noEmit` temiz.
 - [ ] Bu EXE Windows makinede kurulup çalıştırılmadı; Linux'ta üretildi, SQLite ABI'si Linux olduğu için JSON hafıza yedeği devrede. Windows-native SQLite ve kesin Windows çalıştırma testi için GitHub Actions EXE'si kullanılmalı.
@@ -315,3 +315,20 @@ Sürüm: 3.0.0 (web + yerel servis) · masaüstü köprüsü v3.0.0 · yayın ha
 - Playwright (127.0.0.1 servisi): `mogAPI.transport = "local-http"`, gerçek `/api/stats`, "Yerel servis · bağlı" göstergesi, sağ panel daraltma/ray/geri açma, indirme modalı "Masaüstü sürümü zaten çalışıyor", 390px mobilde 6 sekme ve yatay taşma yok.
 - Dosyalar modülü ve indeks testleri önceki 2.7 bölümündeki gibi geçiyor.
 - **Yapılamayanlar:** Gerçek Windows EXE derlemesi bu Linux sandbox'ta yapılmaz; GitHub Actions Windows runner workflow'u hazır. Gerçek mikrofon/Chrome Web Speech ve Windows API'leri bu ortamda test edilemez. Gerçek Render hesabı ve `MOG_EXE_URL` asset'i kullanıcı tarafından bağlanmalıdır. Bunlar tamamlanmış gibi gösterilmemelidir.
+
+## 3.9 güncellemesi — Windows ters eğik çizgi doğrulama hatası
+
+- **Kök neden:** `@electron/asar` `listPackage()` Windows'ta yolları `\main.cjs`, Linux/macOS'ta `/main.cjs` döndürür. Workflow'daki inline `node -e` kontrolü `entries.includes('/main.cjs')` yaptığı için Windows runner'da dosyalar pakette olmasına rağmen "eksik" raporlanıyordu.
+- [x] **`desktop/scripts/verify-installer.cjs`** eklendi. Tüm asar girdilerini `\` → `/`, baştaki `/` ve `//` temizliği, küçük harf ile normalize eder; `listPackage` sonucu ile `statFile`/`extractFile` sonucunu çapraz doğrular. Windows yol biçimi `--simulate-windows` ile simüle edilebilir, `--self-test` 9 normalizasyon durumunu sınar.
+- [x] Aynı script renderer'ı da denetler: `resources/renderer/index.html` boyutu, `id="root"`, `<script>`, MOG içeriği, inline JS veya harici JS/CSS referansları; varsa JS dosyalarının boyutu.
+- [x] `resources/assets/icon.png`, `icon.ico`, `app-update.yml`, `MOG AI.exe`, `better-sqlite3` (varsa) ve `app.asar` içindeki `package.json main` alanı doğrulanır.
+- [x] **Doğrulama devre dışı bırakılmadı.** Eksik asar, eksik ikon ve boş renderer HTML ile negatif testler yapıldı; üçü de exit 1 verdi ve ilgili dosyaları adlandırdı. Geri yüklenince exit 0.
+- [x] `.github/workflows/windows-build.yml`: doğrulama adımı artık script'i çağırıyor (inline `node -e` kaldırıldı). `--self-test`, gerçek doğrulama ve `--simulate-windows` ardışık çalışır. Preflight aşamasında da `--self-test` vardır.
+- [x] `desktop/package.json`: `verify:installer` eklendi; `dist:win` artık build sonrası doğrulayıcıyı da çalıştırır (`... && node scripts/verify-installer.cjs`).
+- [x] `desktop/scripts/verify-packaging.cjs`: yeni doğrulayıcı zorunlu dosya listesine eklendi.
+- [x] `desktop/assets/icon.ico` yeniden üretildi (256/128/64/48/32/16).
+- [x] **Gerçek build yeniden çalıştırıldı:** Wine 8.0 + Electron Builder 25.1.8, `npm run dist:win` → exit 0. `MOG-AI-Setup.exe` **87.016.625 bayt**, PE `MZ`, SHA-256 `5201771251dfb4cfca1e328b03d8b3c580ff5773f90acb6bc70022893428f33d`. Paket içinde 339 asar girdisi; main/preload/local-server/indexer/edge-tts, renderer, icon.ico/png, app-update.yml doğrulandı.
+- [x] Workflow doğrulama adımı gerçek PowerShell 7.7 ile çalıştırıldı: normal ve `--simulate-windows` doğrulamaları exit 0; `sha256`/`size` output'ları yazıldı. Tüm 13 PowerShell adımı ayrıştırıldı; actionlint temiz.
+- [x] Render indirme testi: `/download/windows` 200, 87.016.625 bayt, attachment; indirilen dosyanın SHA-256'sı `SHA256SUMS.txt` ile eşleşti.
+- [ ] Gerçek Windows makinede kurulum çalıştırılmadı (Linux build; SQLite ABI nedeniyle JSON hafıza yedeği). Windows-native sürüm GitHub Actions çıktısıdır.
+- [ ] İmzalama sertifikası yok; SmartScreen uyarısı.

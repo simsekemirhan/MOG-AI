@@ -4,8 +4,8 @@
 by `npm run dist:win`
 (`electron-builder --win nsis --x64 --config electron-builder.yml --publish never`).
 
-- Size: 87,012,995 bytes
-- SHA-256: `935317f7a92de0ade444cde0775516b413e7754429b16450604cb910ecb6f4e3`
+- Size: 87.016.625 bytes
+- SHA-256: `5201771251dfb4cfca1e328b03d8b3c580ff5773f90acb6bc70022893428f33d`
 - Icon: `desktop/assets/icon.ico` (256/128/64/48/32/16, generated from
   `desktop/assets/icon.png` by `desktop/scripts/make-icon.cjs`)
 

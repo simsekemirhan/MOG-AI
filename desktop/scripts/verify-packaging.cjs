@@ -69,6 +69,7 @@ const desktopRequired = [
   ["desktop/scripts/set-volume.ps1", "Ses seviyesi betiği"],
   ["desktop/scripts/make-icon.cjs", "İkon üretici"],
   ["desktop/scripts/verify-packaging.cjs", "Paketleme doğrulayıcı"],
+  ["desktop/scripts/verify-installer.cjs", "Kurulum içerik doğrulayıcı"],
   ["desktop/assets/icon.png", "Kaynak logo (PNG)"],
 ];
 for (const [file, label] of desktopRequired) check(file, label);
