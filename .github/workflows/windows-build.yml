@@ -1,0 +1,460 @@
+name: Windows Build & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Sürüm (boş = desktop/package.json). Örn: 3.0.0"
+        required: false
+        default: ""
+        type: string
+      publish:
+        description: "EXE'yi GitHub Releases'e yayınla"
+        required: true
+        default: true
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mog-windows-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  NODE_OPTIONS: "--max-old-space-size=4096"
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+jobs:
+  build-release:
+    name: Windows x64 EXE
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+
+      - name: Resolve version and release tag
+        id: meta
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_PUBLISH: ${{ github.event.inputs.publish }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if (-not $env:GITHUB_OUTPUT) { throw "GITHUB_OUTPUT tanımlı değil." }
+          $version = ""
+          $inputVersion = "$env:INPUT_VERSION".Trim()
+          if ($inputVersion) {
+            $version = $inputVersion.TrimStart("v").Trim()
+          } elseif ($env:REF_TYPE -eq "tag" -and $env:REF_NAME -like "v*") {
+            $version = $env:REF_NAME.TrimStart("v").Trim()
+          } else {
+            $version = "$((Get-Content "desktop/package.json" -Raw | ConvertFrom-Json).version)".Trim()
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Geçersiz sürüm: '$version'. 1.2.3 biçiminde olmalı."
+          }
+          $publish = "$env:INPUT_PUBLISH".Trim().ToLowerInvariant()
+          if ($publish -notin @("true", "false")) { $publish = "true" }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag=v$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "publish=$publish" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "MOG AI v$version · tag=v$version · publish=$publish"
+
+      - name: Check release tag safety
+        if: steps.meta.outputs.publish == 'true'
+        # Bilgilendirici adım: etiket yokluğu veya farklı commit'e işaret
+        # etmesi build'i ASLA durdurmaz. Her durumda 0 ile çıkar. Yayın
+        # adımı etiketi yeniden kullanır ve yeni asset'i yükler.
+        continue-on-error: true
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+            $PSNativeCommandUseErrorActionPreference = $false
+          }
+          $tag = "$env:TAG".Trim()
+          $sha = "$env:SHA".Trim()
+          if (-not $tag) {
+            Write-Host "::notice::Etiket adı boş; kontrol atlandı."
+            exit 0
+          }
+          $remote = (& git ls-remote --tags origin "refs/tags/$tag" 2>$null | Select-Object -First 1)
+          $global:LASTEXITCODE = 0
+          if (-not "$remote".Trim()) {
+            Write-Host "::notice::Etiket bulunamadı: $tag (normal). Build devam eder; yayın adımı etiketi oluşturur."
+          } else {
+            $commit = (& git rev-list -n 1 "refs/tags/$tag^0" 2>$null | Select-Object -First 1)
+            $global:LASTEXITCODE = 0
+            if ("$commit".Trim() -eq $sha) {
+              Write-Host "Etiket mevcut ve doğru commit'te: $tag"
+            } else {
+              Write-Host "::warning::Etiket mevcut ancak commit farklı: $tag. Build devam eder; yayın adımı mevcut etiketi kullanır ve yeni asset'i yükler."
+            }
+          }
+          exit 0
+
+      - name: Preflight — verify all required files
+        # Tek seferde TÜM eksikleri listeler. Windows ICO'su yoksa/bozuksa
+        # PNG logodan otomatik üretir; böylece her build başka bir dosya
+        # yüzünden durmaz. dist henüz üretilmediği için --allow-missing-dist.
+        run: |
+          node desktop/scripts/verify-packaging.cjs --allow-missing-dist
+          if ($LASTEXITCODE -ne 0) { throw "Paketleme ön kontrolü başarısız: eksik dosyalar yukarıda listelendi." }
+          $global:LASTEXITCODE = 0
+          if (!(Test-Path "desktop/assets/icon.ico")) { throw "ICO üretilemedi: desktop/assets/icon.ico" }
+          node desktop/scripts/make-icon.cjs --verify
+          if ($LASTEXITCODE -ne 0) { throw "ICO doğrulanamadı: desktop/assets/icon.ico" }
+          $global:LASTEXITCODE = 0
+          node desktop/scripts/verify-installer.cjs --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Yol normalizasyon testi başarısız: $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
+          # NSIS sihirbaz görselleri (wizard.bmp/header.bmp) yoksa üretilir.
+          node desktop/scripts/make-installer-assets.cjs
+          if ($LASTEXITCODE -ne 0) { throw "NSIS görselleri üretilemedi: $LASTEXITCODE" }
+          node desktop/scripts/make-installer-assets.cjs --verify
+          if ($LASTEXITCODE -ne 0) { throw "NSIS görselleri doğrulanamadı: $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
+          Write-Host "Ön kontrol tamam: kaynaklar, ikon, NSIS görselleri ve yayıncı ayarları hazır."
+
+      - name: Install and verify root dependencies
+        run: |
+          if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) { $PSNativeCommandUseErrorActionPreference = $false }
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "npm ci (root) başarısız: $LASTEXITCODE" }
+          $vite = Test-Path "node_modules/vite/bin/vite.js"
+          if (-not $vite) { throw "vite bağımlılığı kurulmadı." }
+          $global:LASTEXITCODE = 0
+          Write-Host "Kök bağımlılıklar doğrulandı."
+
+      - name: Build web UI
+        run: |
+          if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) { $PSNativeCommandUseErrorActionPreference = $false }
+          npm run build
+          if ($LASTEXITCODE -ne 0) { throw "Arayüz derlemesi başarısız: $LASTEXITCODE" }
+          if (!(Test-Path "dist/index.html")) { throw "dist/index.html üretilmedi." }
+          $size = (Get-Item "dist/index.html").Length
+          if ($size -lt 100KB) { throw "dist/index.html beklenenden küçük: $size bayt" }
+          # İndirme dosyaları uygulamanın içine gömülmesin.
+          Remove-Item -Recurse -Force "dist/downloads" -ErrorAction SilentlyContinue
+          $global:LASTEXITCODE = 0
+          Write-Host "Arayüz hazır: $size bayt"
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: |
+          if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) { $PSNativeCommandUseErrorActionPreference = $false }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "desktop npm ci başarısız: $LASTEXITCODE" }
+          if (!(Test-Path "node_modules/electron-builder/out/cli/cli.js")) {
+            throw "electron-builder kurulmadı."
+          }
+          if (!(Test-Path "node_modules/electron/package.json")) {
+            throw "electron paketi kurulmadı."
+          }
+          $global:LASTEXITCODE = 0
+          Write-Host "Masaüstü bağımlılıkları doğrulandı."
+
+      - name: Rebuild native modules for Electron
+        working-directory: desktop
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          npx electron-builder install-app-deps
+          Write-Host "Native rebuild çıkış kodu: $LASTEXITCODE (başarısız olsa da JSON hafıza yedeği kullanılır)."
+          $global:LASTEXITCODE = 0
+
+      - name: Apply version and verify publisher configuration
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          if (-not $env:VERSION) { throw "VERSION boş." }
+
+          # JSON'u Node ile güncelle: repository/homepage/author korunur.
+          node -e "const fs=require('fs');const f='desktop/package.json';const p=JSON.parse(fs.readFileSync(f,'utf8'));p.version=process.env.VERSION;fs.writeFileSync(f,JSON.stringify(p,null,2)+'\n');console.log('sürüm',p.version);"
+          if ($LASTEXITCODE -ne 0) { throw "Sürüm güncellenemedi: $LASTEXITCODE" }
+
+          # Electron Builder .git/config olmadan da depoyu tanımalı.
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('desktop/package.json','utf8'));const url=typeof p.repository==='string'?p.repository:p.repository?.url||'';if(!/github\.com[\/:]simsekemirhan\/MOG-AI(\.git)?$/i.test(url))throw new Error('repository hatalı: '+url);const y=fs.readFileSync('desktop/electron-builder.yml','utf8');const required=[[/provider:\s*github/,'provider'],[/owner:\s*simsekemirhan/,'owner'],[/repo:\s*MOG-AI/,'repo'],[/channel:\s*latest/,'channel']];for(const [re,name] of required){if(!re.test(y))throw new Error('publish.'+name+' eksik')}console.log('yayıncı: github/simsekemirhan/MOG-AI · channel=latest');"
+          if ($LASTEXITCODE -ne 0) { throw "Yayıncı yapılandırması doğrulanamadı: $LASTEXITCODE" }
+
+          # Tüm dosya yollarını tek doğrulayıcıdan geçir (dist artık hazır).
+          node desktop/scripts/verify-packaging.cjs
+          if ($LASTEXITCODE -ne 0) { throw "Paketleme doğrulaması başarısız: eksikler yukarıda listelendi." }
+          $global:LASTEXITCODE = 0
+          Write-Host "Sürüm ve paketleme yapılandırması doğrulandı."
+
+      - name: Build Windows x64 NSIS installer
+        working-directory: desktop
+        env:
+          # GH_TOKEN yalnızca Release adımına verilir. Build sırasında token
+          # bulunmaması, electron-builder'ın kazara yayın denemesini engeller.
+          ELECTRON_BUILDER_CACHE: ${{ runner.temp }}/electron-builder-cache
+        run: |
+          if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) { $PSNativeCommandUseErrorActionPreference = $false }
+          npx electron-builder --win nsis --x64 --config electron-builder.yml --publish never
+          if ($LASTEXITCODE -ne 0) { throw "electron-builder başarısız: $LASTEXITCODE" }
+          if (!(Test-Path "release/MOG-AI-Setup.exe")) {
+            throw "MOG-AI-Setup.exe üretilmedi."
+          }
+          if (Test-Path "release/latest.yml") { Write-Host "latest.yml üretildi." }
+          $global:LASTEXITCODE = 0
+
+      - name: Verify installer contents and write SHA-256
+        id: verify
+        run: |
+          if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) { $PSNativeCommandUseErrorActionPreference = $false }
+          $exe = "desktop/release/MOG-AI-Setup.exe"
+          if (!(Test-Path $exe)) { throw "Kurulum dosyası bulunamadı: $exe" }
+
+          # 1) PE başlığı ve boyut
+          $bytes = (Get-Item $exe).Length
+          if ($bytes -lt 40MB) { throw "Kurulum dosyası beklenenden küçük: $bytes bayt" }
+          $stream = [System.IO.File]::OpenRead((Resolve-Path $exe))
+          $magic = [byte[]]::new(2)
+          [void]$stream.Read($magic, 0, 2)
+          $stream.Close()
+          if ($magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) { throw "Geçerli Windows PE değil (MZ yok)." }
+
+          # 2) Asar/eşleme yollarını platform-bağımsız script doğrular.
+          # Windows'ta asar API yolları "\\main.cjs" döndürür; script bunları
+          # normalize eder ve statFile ile ikinci kez teyit eder.
+          node desktop/scripts/verify-installer.cjs --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Yol normalizasyon testi başarısız: $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
+
+          node desktop/scripts/verify-installer.cjs --unpacked "desktop/release/win-unpacked" --exe $exe
+          if ($LASTEXITCODE -ne 0) { throw "Kurulum içeriği doğrulanamadı: $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
+
+          # Windows asar yolları "\\main.cjs" biçimindedir; aynı doğrulamayı
+          # ters eğik çizgiyle simüle ederek regresyonu kalıcı olarak engelle.
+          node desktop/scripts/verify-installer.cjs --simulate-windows --unpacked "desktop/release/win-unpacked" --exe $exe
+          if ($LASTEXITCODE -ne 0) { throw "Ters eğik çizgi doğrulaması başarısız: $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
+
+          # 3) SHA-256
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  MOG-AI-Setup.exe" | Set-Content "desktop/release/SHA256SUMS.txt" -Encoding utf8
+          "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "size=$bytes" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host ("MOG-AI-Setup.exe doğrulandı: {0:N0} bayt · SHA-256 {1}" -f $bytes, $sha)
+
+      - name: Desktop endpoint smoke test — token, apps, mic kill-switch
+        # Mikrofon kill-switch, kurulu uygulama dizini ve jeton doğrulaması
+        # gerçek çalışan servise karşı sınanır (paketlenmiş unpacked EXE).
+        timeout-minutes: 6
+        run: |
+          if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) { $PSNativeCommandUseErrorActionPreference = $false }
+          $exe = (Resolve-Path "desktop/release/win-unpacked/MOG AI.exe").Path
+          node desktop/scripts/smoke-local.cjs $exe
+          if ($LASTEXITCODE -ne 0) { throw "Yerel servis smoke testi başarısız: $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
+
+      - name: Windows smoke test — install, launch, local service, uninstall
+        shell: pwsh
+        timeout-minutes: 12
+        env:
+          MOG_SMOKE_USERDATA: ${{ runner.temp }}\mog-smoke-userdata
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = (Resolve-Path "desktop/release/MOG-AI-Setup.exe").Path
+          $installDir = Join-Path $env:LOCALAPPDATA "Programs\MOG AI"
+          $exe = Join-Path $installDir "MOG AI.exe"
+          $uninstaller = Join-Path $installDir "Uninstall MOG AI.exe"
+          $startupLog = Join-Path $env:APPDATA "MOG AI\mog-startup.log"
+          $health = $null
+
+          Write-Host "1/5 Sessiz kurulum: $installer"
+          $install = Start-Process -FilePath $installer -ArgumentList "/S" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Kurulum başarısız (exit $($install.ExitCode))" }
+          for ($i = 0; $i -lt 26 -and !(Test-Path $exe); $i++) { Start-Sleep -Milliseconds 500 }
+          if (!(Test-Path $exe)) { throw "Kurulum sonrası MOG AI.exe bulunamadı: $exe" }
+          if (!(Test-Path (Join-Path $installDir "resources\renderer\index.html"))) {
+            throw "Kurulan pakette renderer/index.html eksik."
+          }
+          $lnk = Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs\MOG AI.lnk"
+          if (!(Test-Path $lnk)) { Write-Warning "Başlat menüsü kısayolu bulunamadı: $lnk" }
+
+          Write-Host "2/5 Uygulama gizli modda başlatılıyor"
+          $app = Start-Process -FilePath $exe -ArgumentList "--hidden" -PassThru
+          $port = $null
+          for ($attempt = 0; $attempt -lt 40 -and !$port; $attempt++) {
+            Start-Sleep -Milliseconds 750
+            foreach ($candidate in 47821..47828) {
+              try {
+                $result = Invoke-RestMethod -Uri "http://127.0.0.1:$candidate/api/health" -TimeoutSec 2 -ErrorAction Stop
+                if ($result.mog -eq $true) { $health = $result; $port = $candidate; break }
+              } catch { }
+            }
+          }
+
+          Write-Host "3/5 Yerel servis doğrulaması"
+          if (!$health) {
+            if (Test-Path $startupLog) { Get-Content $startupLog -Tail 40 | Write-Host }
+            try { Get-Process | Where-Object { $_.ProcessName -like "*MOG*" } | Select-Object Id, ProcessName | Format-Table | Out-String | Write-Host } catch { }
+            throw "Yerel servis /api/health yanıtı vermedi. Kurulum açılmıyor veya servis başlamıyor."
+          }
+          Write-Host "Yerel servis hazır: port=$port version=$($health.version)"
+          try { Invoke-WebRequest -Uri "http://127.0.0.1:$port/" -TimeoutSec 5 -UseBasicParsing | Out-Null; Write-Host "Arayüz HTML sunuluyor." } catch { throw "Yerel arayüz HTML yüklenemedi: $($_.Exception.Message)" }
+
+          Write-Host "4/5 Uygulamayı kapat ve kaldır"
+          try { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue } catch { }
+          Get-Process | Where-Object { $_.Path -like "$installDir*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          if (Test-Path $uninstaller) {
+            $un = Start-Process -FilePath $uninstaller -ArgumentList "/currentuser", "/S" -Wait -PassThru
+            if ($un.ExitCode -ne 0) { Write-Warning "Kaldırıcı exit $($un.ExitCode)" }
+          } else {
+            Write-Warning "Kaldırıcı bulunamadı: $uninstaller"
+          }
+          for ($i = 0; $i -lt 20 -and (Test-Path $exe); $i++) { Start-Sleep -Milliseconds 500 }
+
+          Write-Host "5/5 Kaldırma ve otomatik başlatma kaydı"
+          if (Test-Path $exe) { throw "Kaldırma sonrası MOG AI.exe hâlâ mevcut." }
+          $runKey = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "MOG AI" -ErrorAction SilentlyContinue
+          if ($runKey) { throw "Kaldırma sonrası HKCU Run kaydı kaldı." }
+          Write-Host "Windows smoke testi geçti: kurulum, başlatma, yerel servis, kaldırma."
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MOG-AI-Setup-windows-x64
+          path: |
+            desktop/release/MOG-AI-Setup.exe
+            desktop/release/SHA256SUMS.txt
+            desktop/release/latest.yml
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          REPO: simsekemirhan/MOG-AI
+          SHA: ${{ github.sha }}
+        run: |
+          # Etiket çakışması bir güvenlik açığı değildir; build'i ASLA
+          # durdurmaz. Aynı sürüm etiketi farklı commit'te olsa bile asset
+          # güncellenir ve yeni commit SHA'sı loglanır. Asıl doğrulamalar:
+          # EXE içeriği, SHA-256, ayrı Release adımı ve workflow izinleri.
+          $ErrorActionPreference = "Continue"
+          if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+            $PSNativeCommandUseErrorActionPreference = $false
+          }
+          $tag = "$env:TAG".Trim()
+          $sha = "$env:SHA".Trim()
+          $repo = "$env:REPO".Trim()
+          $version = "$env:VERSION".Trim()
+
+          function Assert-LastExit([string]$Context) {
+            if ($LASTEXITCODE -ne 0) { throw "$Context (exit $LASTEXITCODE)." }
+          }
+
+          git fetch --tags --force *> $null
+          Assert-LastExit "Etiketler getirilemedi"
+
+          $remoteTag = (& git ls-remote --tags origin "refs/tags/$tag" 2>$null | Select-Object -First 1)
+          $global:LASTEXITCODE = 0
+
+          if (-not "$remoteTag".Trim()) {
+            git tag -f "$tag" "$sha"
+            Assert-LastExit "Etiket oluşturulamadı: $tag"
+            git push origin "refs/tags/$tag" --force
+            Assert-LastExit "Etiket push edilemedi: $tag"
+            Write-Host "Etiket oluşturuldu: $tag -> $sha"
+          } else {
+            Write-Warning "$tag etiketi zaten var. Mevcut GitHub Release güncellenecek; asset adı MOG-AI-Setup.exe sabit kalacak. Bu build commit'i: $sha"
+          }
+
+          $releaseExists = $false
+          try {
+            gh release view "$tag" --repo "$repo" --json tagName *> $null
+            $releaseExists = ($LASTEXITCODE -eq 0)
+          } catch {
+            $releaseExists = $false
+          }
+          $global:LASTEXITCODE = 0
+
+          if (-not $releaseExists) {
+            gh release create "$tag" --repo "$repo" --title "MOG AI v$version" --notes "MOG AI v$version — Windows 10/11 x64. Build commit: $sha" --latest
+            Assert-LastExit "GitHub Release oluşturulamadı"
+            Write-Host "GitHub Release oluşturuldu: $tag"
+          } else {
+            Write-Host "Mevcut GitHub Release kullanılacak: $tag"
+          }
+
+          gh release upload "$tag" "desktop/release/MOG-AI-Setup.exe" "desktop/release/SHA256SUMS.txt" --repo "$repo" --clobber
+          Assert-LastExit "Kurulum dosyası yüklenemedi"
+
+          gh release edit "$tag" --repo "$repo" --draft=false --latest
+          Assert-LastExit "Release yayınlanamadı"
+
+          $assetsJson = gh release view "$tag" --repo "$repo" --json assets
+          Assert-LastExit "Release asset listesi okunamadı"
+          $assets = ($assetsJson | ConvertFrom-Json).assets
+          foreach ($name in @("MOG-AI-Setup.exe","SHA256SUMS.txt")) {
+            if (-not ($assets | Where-Object { $_.name -eq $name })) { throw "Release asset eksik: $name" }
+          }
+          $uploaded = $assets | Where-Object { $_.name -eq "MOG-AI-Setup.exe" } | Select-Object -First 1
+          if ([int64]$uploaded.size -lt 40MB) { throw "Yüklenen EXE beklenenden küçük: $($uploaded.size) bayt" }
+
+          Write-Host "Release hazır: https://github.com/$repo/releases/download/$tag/MOG-AI-Setup.exe"
+          $global:LASTEXITCODE = 0
+          exit 0
+
+      - name: Write run summary
+        if: always()
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          SHA256: ${{ steps.verify.outputs.sha256 }}
+          SIZE: ${{ steps.verify.outputs.size }}
+          PUBLISHED: ${{ steps.meta.outputs.publish }}
+        run: |
+          $repo = "simsekemirhan/MOG-AI"
+          $lines = @(
+            "## MOG AI Windows x64",
+            "",
+            "| Alan | Değer |",
+            "| --- | --- |",
+            "| Sürüm | $env:VERSION |",
+            "| Etiket | $env:TAG |",
+            "| EXE boyutu | $env:SIZE bayt |",
+            "| SHA-256 | $env:SHA256 |",
+            "| Yayın | $env:PUBLISHED |",
+            "| İmza | Yok — SmartScreen: More info → Run anyway |"
+          )
+          if ($env:PUBLISHED -eq "true") {
+            $lines += @(
+              "",
+              "İndirme: https://github.com/$repo/releases/latest/download/MOG-AI-Setup.exe",
+              "",
+              "Render, depoyu RENDER_GIT_REPO_SLUG ile otomatik algılar."
+            )
+          }
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

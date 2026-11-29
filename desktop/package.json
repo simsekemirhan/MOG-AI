@@ -1,0 +1,43 @@
+{
+  "name": "mog-ai-desktop",
+  "version": "3.2.0",
+  "private": true,
+  "description": "MOG AI — Windows kişisel yapay zekâ asistanı (Electron kabuğu)",
+  "main": "main.cjs",
+  "author": {
+    "name": "MOG AI",
+    "url": "https://github.com/simsekemirhan/MOG-AI"
+  },
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "start:dev": "cross-env MOG_DEV_URL=http://localhost:5173 electron .",
+    "postinstall": "electron-builder install-app-deps || echo \"native SQLite rebuild skipped; JSON fallback will be used\"",
+    "dist:win": "node scripts/make-installer-assets.cjs && node scripts/make-icon.cjs && node scripts/verify-packaging.cjs && electron-builder --win nsis --x64 --config electron-builder.yml --publish never && node scripts/verify-installer.cjs",
+    "dist:dir": "node scripts/make-installer-assets.cjs && node scripts/make-icon.cjs && node scripts/verify-packaging.cjs && electron-builder --win dir --x64 --config electron-builder.yml --publish never",
+    "prepare:icon": "node scripts/make-icon.cjs",
+    "prepare:assets": "node scripts/make-installer-assets.cjs",
+    "verify:packaging": "node scripts/verify-packaging.cjs",
+    "verify:installer": "node scripts/verify-installer.cjs",
+    "smoke:local": "node scripts/smoke-local.cjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "optionalDependencies": {
+    "better-sqlite3": "^11.8.1"
+  },
+  "devDependencies": {
+    "cross-env": "^7.0.3",
+    "electron": "^34.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/simsekemirhan/MOG-AI.git"
+  },
+  "homepage": "https://github.com/simsekemirhan/MOG-AI",
+  "bugs": {
+    "url": "https://github.com/simsekemirhan/MOG-AI/issues"
+  }
+}

@@ -1,0 +1,27 @@
+# Node web service is required for /download/windows (302 to GitHub).
+# A static site would fall back to index.html for unknown paths.
+services:
+  - type: web
+    name: mog-ai
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci && npm run build
+    startCommand: node server/web-server.mjs
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Optional override. On Render the repository is auto-detected from
+      # RENDER_GIT_REPO_SLUG, so this is only needed for a different repo/CDN.
+      - key: MOG_GITHUB_REPO
+        sync: false
+      # Optional direct CDN/EXE URL; takes priority over MOG_GITHUB_REPO.
+      - key: MOG_EXE_URL
+        sync: false
+      - key: MOG_RELEASES_URL
+        sync: false
+      # Must stay unset/0 in production (blocks proxy access to http/mock providers).
+      - key: MOG_ALLOW_LOCAL_AI
+        value: "0"
