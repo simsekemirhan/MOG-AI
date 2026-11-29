@@ -13,8 +13,10 @@
     "start": "electron .",
     "start:dev": "cross-env MOG_DEV_URL=http://localhost:5173 electron .",
     "postinstall": "electron-builder install-app-deps || echo \"native SQLite rebuild skipped; JSON fallback will be used\"",
-    "dist:win": "electron-builder --win nsis --x64 --config electron-builder.yml --publish never",
-    "dist:dir": "electron-builder --win dir --x64 --config electron-builder.yml --publish never"
+    "dist:win": "node scripts/make-icon.cjs && node scripts/verify-packaging.cjs && electron-builder --win nsis --x64 --config electron-builder.yml --publish never",
+    "dist:dir": "node scripts/make-icon.cjs && node scripts/verify-packaging.cjs && electron-builder --win dir --x64 --config electron-builder.yml --publish never",
+    "prepare:icon": "node scripts/make-icon.cjs",
+    "verify:packaging": "node scripts/verify-packaging.cjs"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1",

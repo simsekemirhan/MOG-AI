@@ -12,6 +12,9 @@ x64:
     - assets/**
     - package.json
     - node_modules/**
+    - '!node_modules/.cache/**'
+    - '!node_modules/electron/dist/**'
+    - '!node_modules/electron-builder/**'
     - '!**/*.{iml,hprof,orig,pyc,pyo,rbc,swp,csproj,sln,suo,xproj,cc,d.ts,mk,a,o,forge-meta,pdb}'
     - '!**/._*'
     - '!**/electron-builder.{yaml,yml,json,json5,toml,ts}'
@@ -30,6 +33,9 @@ x64:
     - assets/**
     - package.json
     - node_modules/**
+    - '!node_modules/.cache/**'
+    - '!node_modules/electron/dist/**'
+    - '!node_modules/electron-builder/**'
 nsis:
   script: |-
     !include "/home/user/sandbox/desktop/node_modules/app-builder-lib/templates/nsis/include/StdUtils.nsh"
@@ -105,9 +111,9 @@ nsis:
       !insertmacro MUI_LANGUAGE "Vietnamese"
     !macroend
 
+    !include "/tmp/t-5EPQHg/0-messages.nsh"
+    !include "/tmp/t-5EPQHg/1-messages.nsh"
     !addplugindir /x86-unicode "/home/user/.cache/electron-builder/nsis/nsis-resources-3.4.1/plugins/x86-unicode"
-    !include "/tmp/t-tdotgc/0-messages.nsh"
-    !include "/tmp/t-tdotgc/1-messages.nsh"
 
     Var newStartMenuLink
     Var oldStartMenuLink

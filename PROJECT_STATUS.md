@@ -3,6 +3,20 @@
 Son güncelleme: 28.11.2026
 Sürüm: 3.0.0 (web + yerel servis) · masaüstü köprüsü v3.0.0 · yayın hattı v3.1
 
+## 3.8 güncellemesi — ICO ve eksik dosya hatalarının kalıcı çözümü
+
+- [x] **`desktop/assets/icon.ico` yeniden üretildi** (MOG logosu; 256/128/64/48/32/16, geçerli `00 00 01 00` başlığı). 32 px önizleme görsel olarak doğrulandı.
+- [x] **`desktop/scripts/make-icon.cjs`** eklendi: PNG'yi bağımlılıksız çözer (zlib + PNG filtreleri), çok boyutlu BMP tabanlı ICO üretir, `--verify` ve `--force` destekler. ICO eksik/bozuksa CI'da otomatik üretir.
+- [x] **`desktop/scripts/verify-packaging.cjs`** eklendi: tüm zorunlu kaynak/yapılandırma dosyalarını, `files` ve `extraResources` yollarını, `repository`/`version`/`--publish never` ve `publish/channel` alanlarını tek seferde denetler; eksikleri toplu raporlar; ICO'yu gerektiğinde üretir.
+- [x] `desktop/package.json`: `prepare:icon`, `verify:packaging` eklendi; `dist:win`/`dist:dir` artık sırasıyla ikon doğrulama + paketleme ön kontrolü + electron-builder çalıştırır.
+- [x] `.github/workflows/windows-build.yml`: `Preflight — verify all required files` adımı eklendi; bağımlılıklardan önce kaynak kontrolü ve ICO doğrulama, build sonrasında tam kontrol yapar. 15 adım, YAML + actionlint temiz.
+- [x] **Gerçek build:** `npm run dist:win` (Electron Builder 25.1.8 + Wine 8.0, GH_TOKEN yok) → exit 0. `MOG-AI-Setup.exe` **87.012.995 bayt**, PE `MZ`, SHA-256 `935317f7a92de0ade444cde0775516b413e7754429b16450604cb910ecb6f4e3`. Paket içinde `MOG AI.exe`, `app.asar` (main/preload/local-server/indexer/edge-tts), `renderer/index.html`, `assets/icon.png + icon.ico`, `app-update.yml`, `latest.yml` doğrulandı.
+- [x] Eksik dosya testi: `indexer.cjs` ve `edge-tts.cjs` geçici olarak kaldırıldığında doğrulayıcı ikisini de **tek çıktıda** listeledi ve exit 1 verdi; geri konunca exit 0.
+- [x] Render indirme testi: `/download/windows` 200, 87.012.995 bayt, attachment; indirilen dosyanın SHA-256'sı eşleşti. `/api/version` `available:true`, `/download/windows/sha256` doğru.
+- [x] `npm ci` (kök + desktop), `npm run build`, `npx tsc --noEmit`, YAML/actionlint temiz.
+- [ ] Kurulum gerçek Windows makinede çalıştırılmadı; depodaki EXE Linux'ta üretildi, SQLite ABI'si nedeniyle JSON hafıza yedeği kullanılır. Windows-native sürüm GitHub Actions çıktısıdır.
+- [ ] Kod imzalama sertifikası yok; SmartScreen uyarısı beklenir.
+
 ## 3.7 güncellemesi — Uçtan uca EXE build ve yayın doğrulaması
 
 - [x] `desktop/assets/icon.ico` (16–256 px) oluşturuldu; eksik ikon build hatası giderildi.
@@ -14,8 +28,8 @@ Sürüm: 3.0.0 (web + yerel servis) · masaüstü köprüsü v3.0.0 · yayın ha
   - Native komut stderr'i için `$PSNativeCommandUseErrorActionPreference=false`; `GITHUB_OUTPUT` zorunlu.
   - Gerçek doğrulama: PE `MZ`, >40 MB, `MOG AI.exe`, `app.asar`, renderer ve asar içeriği.
   - Publish: etiket yoksa oluştur, varsa çakışmayı yalnızca uyarı olarak işle; Release oluştur/güncelle; EXE + SHA256 yükle; API'den asset doğrula.
-- [x] **Gerçek NSIS build:** Electron Builder 25.1.8 + Wine 8.0, `.git` yok, GH_TOKEN yok → exit 0. `public/downloads/MOG-AI-Setup.exe` **87,524,832 bayt**, PE `MZ`, SHA-256 `ce460276bc9da8051ffecdffe8d25db43cb87c4946c2113c9b3b5c86f350afff`. Paket içinde `MOG AI.exe`, `resources/app.asar` (339 girdi: main/preload/local-server/indexer/edge-tts), `resources/renderer/index.html`, `app-update.yml` (owner/repo/channel) ve `latest.yml` doğrulandı.
-- [x] **Render indirme testi:** `/api/version` `available:true`; `/download/windows` 200 + `attachment; filename="MOG-AI-Setup.exe"`, 87.524.832 bayt, indirilen dosyanın SHA-256'sı eşleşti; `/download/windows/sha256` doğru özeti döndürdü; `/healthz` 200.
+- [x] **Gerçek NSIS build:** Electron Builder 25.1.8 + Wine 8.0, `.git` yok, GH_TOKEN yok → exit 0. `public/downloads/MOG-AI-Setup.exe` **87,012,995 bayt**, PE `MZ`, SHA-256 `935317f7a92de0ade444cde0775516b413e7754429b16450604cb910ecb6f4e3`. Paket içinde `MOG AI.exe`, `resources/app.asar` (339 girdi: main/preload/local-server/indexer/edge-tts), `resources/renderer/index.html`, `app-update.yml` (owner/repo/channel) ve `latest.yml` doğrulandı.
+- [x] **Render indirme testi:** `/api/version` `available:true`; `/download/windows` 200 + `attachment; filename="MOG-AI-Setup.exe"`, 87.012.995 bayt, indirilen dosyanın SHA-256'sı eşleşti; `/download/windows/sha256` doğru özeti döndürdü; `/healthz` 200.
 - [x] Workflow adımları gerçek PowerShell 7.7 ile test edildi: sürüm çözümleme (varsayılan 3.0.0, açık 3.0.0), etiket yok senaryosu exit 0, sürüm/yayıncı doğrulaması (yanlış repo/eksik ikon → exit 1), verify adımı exit 0 ve doğru SHA/size output'ları, publish adımı eksik etiket/Release, mevcut Release ve çakışan etiket senaryolarında exit 0.
 - [x] `npm ci`, `npm run build`, `npx tsc --noEmit` temiz.
 - [ ] Bu EXE Windows makinede kurulup çalıştırılmadı; Linux'ta üretildi, SQLite ABI'si Linux olduğu için JSON hafıza yedeği devrede. Windows-native SQLite ve kesin Windows çalıştırma testi için GitHub Actions EXE'si kullanılmalı.

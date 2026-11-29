@@ -1,8 +1,8 @@
 version: 3.0.0
 files:
   - url: MOG-AI-Setup.exe
-    sha512: yjVx88q50DNFJhZRalAQf8eZJzDr48Yqzii1uQk/Nx7chHldSqhEeoKUhtq12gD96FFH6gDFWXPLXE0+f/Ryqg==
-    size: 87271404
+    sha512: XO2Ae/wlCHfHvy6X8glrkRiW8ZHZYNyIen1pF+tifTjo4jE1RFJQBBtIbgz1MoCRSgVovSkQ/svXSi8n1weFlg==
+    size: 87012995
 path: MOG-AI-Setup.exe
-sha512: yjVx88q50DNFJhZRalAQf8eZJzDr48Yqzii1uQk/Nx7chHldSqhEeoKUhtq12gD96FFH6gDFWXPLXE0+f/Ryqg==
-releaseDate: '2026-11-29T09:35:32.535Z'
+sha512: XO2Ae/wlCHfHvy6X8glrkRiW8ZHZYNyIen1pF+tifTjo4jE1RFJQBBtIbgz1MoCRSgVovSkQ/svXSi8n1weFlg==
+releaseDate: '2026-11-29T11:11:51.134Z'

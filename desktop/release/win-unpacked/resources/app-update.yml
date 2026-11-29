@@ -1,4 +1,6 @@
-owner: mog-ai
-repo: mog-ai
+owner: simsekemirhan
+repo: MOG-AI
 provider: github
+releaseType: release
+channel: latest
 updaterCacheDirName: mog-ai-desktop-updater
