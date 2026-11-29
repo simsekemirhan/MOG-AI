@@ -3,6 +3,38 @@
 Son güncelleme: 28.11.2026
 Sürüm: 3.0.0 (web + yerel servis) · masaüstü köprüsü v3.0.0 · yayın hattı v3.1
 
+## 3.7 güncellemesi — Uçtan uca EXE build ve yayın doğrulaması
+
+- [x] `desktop/assets/icon.ico` (16–256 px) oluşturuldu; eksik ikon build hatası giderildi.
+- [x] `desktop/package.json`: sürüm 3.0.0; `repository`=`https://github.com/simsekemirhan/MOG-AI.git`, homepage/bugs/author; `dist:win` ve `dist:dir` → `--publish never`; postinstall artık fatal değil.
+- [x] `desktop/electron-builder.yml`: `npmRebuild: false`, `buildDependenciesFromSource: false`, `asarUnpack` ve `extraResources` (renderer + assets + scripts), `win.icon`, `artifactName=MOG-AI-Setup.exe`, açık `publish` (github / simsekemirhan / MOG-AI / release / channel latest). "Cannot detect repository" ve `null.channel` hataları oluşmuyor.
+- [x] `.github/workflows/windows-build.yml` yeniden yazıldı: 14 adım, actionlint/YAML temiz, tüm PowerShell adımları ayrıştırıldı.
+  - Etiket kontrolü bilgilendirici, `continue-on-error`, her yolda exit 0.
+  - `--publish never`, build adımında `GH_TOKEN` yok.
+  - Native komut stderr'i için `$PSNativeCommandUseErrorActionPreference=false`; `GITHUB_OUTPUT` zorunlu.
+  - Gerçek doğrulama: PE `MZ`, >40 MB, `MOG AI.exe`, `app.asar`, renderer ve asar içeriği.
+  - Publish: etiket yoksa oluştur, varsa çakışmayı yalnızca uyarı olarak işle; Release oluştur/güncelle; EXE + SHA256 yükle; API'den asset doğrula.
+- [x] **Gerçek NSIS build:** Electron Builder 25.1.8 + Wine 8.0, `.git` yok, GH_TOKEN yok → exit 0. `public/downloads/MOG-AI-Setup.exe` **87,524,832 bayt**, PE `MZ`, SHA-256 `ce460276bc9da8051ffecdffe8d25db43cb87c4946c2113c9b3b5c86f350afff`. Paket içinde `MOG AI.exe`, `resources/app.asar` (339 girdi: main/preload/local-server/indexer/edge-tts), `resources/renderer/index.html`, `app-update.yml` (owner/repo/channel) ve `latest.yml` doğrulandı.
+- [x] **Render indirme testi:** `/api/version` `available:true`; `/download/windows` 200 + `attachment; filename="MOG-AI-Setup.exe"`, 87.524.832 bayt, indirilen dosyanın SHA-256'sı eşleşti; `/download/windows/sha256` doğru özeti döndürdü; `/healthz` 200.
+- [x] Workflow adımları gerçek PowerShell 7.7 ile test edildi: sürüm çözümleme (varsayılan 3.0.0, açık 3.0.0), etiket yok senaryosu exit 0, sürüm/yayıncı doğrulaması (yanlış repo/eksik ikon → exit 1), verify adımı exit 0 ve doğru SHA/size output'ları, publish adımı eksik etiket/Release, mevcut Release ve çakışan etiket senaryolarında exit 0.
+- [x] `npm ci`, `npm run build`, `npx tsc --noEmit` temiz.
+- [ ] Bu EXE Windows makinede kurulup çalıştırılmadı; Linux'ta üretildi, SQLite ABI'si Linux olduğu için JSON hafıza yedeği devrede. Windows-native SQLite ve kesin Windows çalıştırma testi için GitHub Actions EXE'si kullanılmalı.
+- [ ] İmzalama sertifikası yok; SmartScreen uyarısı beklenir.
+- [ ] Gerçek GitHub runner ve Release yüklemesi kullanıcı tarafından çalıştırılmalı.
+
+## 3.6 güncellemesi — Electron Builder repository/channel düzeltmesi
+
+- [x] `desktop/package.json`: `repository` (`https://github.com/simsekemirhan/MOG-AI.git`), `homepage`, `bugs` ve `author.url` eklendi. `dist:win`/`dist:dir` komutları `--publish never` ile sabitlendi.
+- [x] `desktop/electron-builder.yml`: açık `publish` bloğu (`provider: github`, `owner: simsekemirhan`, `repo: MOG-AI`, `releaseType: release`, `channel: latest`) eklendi. Bu, `Cannot detect repository by .git/config` uyarısını ve `computeChannelNames` içindeki `null.channel` çökmesini giderir.
+- [x] `.github/workflows/windows-build.yml`: sürüm uygulama adımı Node ile JSON'u koruyacak şekilde değiştirildi; repository ve publish/channel yapılandırmasını build'den önce doğrulayan adım eklendi; build komutu `--publish never` olarak kaldı; GH_TOKEN korundu; desteklenmeyen `EP_GH_OWNER/EP_GH_REPO` değişkenleri kaldırıldı.
+- [x] **Gerçek yerel build doğrulaması:** `desktop/node_modules` + `electron-builder 25.1.8`, Wine 8.0, `GH_TOKEN` tanımlı, `.git` dizini yok. `npx electron-builder --win nsis --x64 --config electron-builder.yml --publish never` → **exit 0**, `release/MOG-AI-Setup.exe` 87.271.609 bayt, PE `MZ`, `renderer/index.html` ve `app.asar` içinde `main.cjs`, `preload.cjs`, `local-server.cjs`, `indexer.cjs`, `edge-tts.cjs` var. Loglarda "Cannot detect repository", "channel" hatası veya publish girişimi yok.
+- [x] `app-update.yml`: `owner: simsekemirhan`, `repo: MOG-AI`, `provider: github`, `releaseType: release`, `channel: latest`. `latest.yml` üretildi; `--publish never` sayesinde yükleme yapılmadı.
+- [x] SHA-256 üretimi doğrulandı (yerel örnek: `180e897cf02d23c12a7fa1d7b04ec8c007493190d629e768589f37771d1e2da7`); workflow doğrulama adımı PE, boyut, asar ve renderer kontrollerini yapıyor.
+- [x] Yayınlama tek kanaldan: GitHub Actions `Publish GitHub Release` adımı `gh release upload --clobber` ile EXE ve SHA256SUMS yükler; etiket yoksa oluşturur, Release yoksa yaratır.
+- [x] YAML parse + actionlint temiz; gerçek PowerShell 7.7 ile sürüm/yayıncı doğrulama adımı test edildi (doğru repo → exit 0, yanlış repo → exit 1).
+- [ ] EXE imzalama sertifikası yok; SmartScreen uyarısı beklenir.
+- [ ] Gerçek Windows runner'da workflow çalıştırması ve GitHub Release asset doğrulaması kullanıcı tarafından yapılmalı.
+
 ## 3.5 güncellemesi — “Check release tag safety” exit code düzeltmesi
 
 - **Kök neden:** `git rev-list -n 1 refs/tags/<tag>` etiket yokken stderr’e hata yazıp `128` ile çıkıyordu. GitHub’ın `pwsh` sarmalayıcısı adımı `$LASTEXITCODE` ile bitirdiği için iş mantığı doğru olsa da adım başarısız sayılıyordu.

@@ -4,14 +4,17 @@
   "private": true,
   "description": "MOG AI — Windows kişisel yapay zekâ asistanı (Electron kabuğu)",
   "main": "main.cjs",
-  "author": "MOG AI",
+  "author": {
+    "name": "MOG AI",
+    "url": "https://github.com/simsekemirhan/MOG-AI"
+  },
   "license": "MIT",
   "scripts": {
     "start": "electron .",
     "start:dev": "cross-env MOG_DEV_URL=http://localhost:5173 electron .",
-    "postinstall": "electron-builder install-app-deps",
-    "dist:win": "electron-builder --win nsis --config electron-builder.yml",
-    "dist:dir": "electron-builder --win dir --config electron-builder.yml"
+    "postinstall": "electron-builder install-app-deps || echo \"native SQLite rebuild skipped; JSON fallback will be used\"",
+    "dist:win": "electron-builder --win nsis --x64 --config electron-builder.yml --publish never",
+    "dist:dir": "electron-builder --win dir --x64 --config electron-builder.yml --publish never"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1",
@@ -21,5 +24,13 @@
     "cross-env": "^7.0.3",
     "electron": "^34.2.0",
     "electron-builder": "^25.1.8"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/simsekemirhan/MOG-AI.git"
+  },
+  "homepage": "https://github.com/simsekemirhan/MOG-AI",
+  "bugs": {
+    "url": "https://github.com/simsekemirhan/MOG-AI/issues"
   }
 }

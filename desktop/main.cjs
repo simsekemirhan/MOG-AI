@@ -66,6 +66,23 @@ function writePrefs(patch) {
   }
 }
 
+function resolveAsset(name) {
+  // buildResources (assets/) is copied to process.resourcesPath/assets by
+  // extraResources, not into app.asar. Check resources first, then __dirname.
+  const candidates = [
+    process.resourcesPath ? path.join(process.resourcesPath, "assets", name) : "",
+    path.join(__dirname, "assets", name),
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch {
+      /* keep looking */
+    }
+  }
+  return candidates[candidates.length - 1];
+}
+
 function resolveRendererDir() {
   const candidates = [
     process.env.MOG_RENDERER_DIR,
@@ -658,7 +675,7 @@ function createWindow(options = {}) {
     y: Math.round(workArea.y + 48),
     backgroundColor: "#08080b",
     title: "MOG AI",
-    icon: path.join(__dirname, "assets", "icon.png"),
+    icon: resolveAsset("icon.png"),
     show: false,
     resizable: true,
     alwaysOnTop: true,
@@ -720,7 +737,7 @@ function createWindow(options = {}) {
 
 function createTray() {
   try {
-    const iconPath = path.join(__dirname, "assets", "icon.png");
+    const iconPath = resolveAsset("icon.png");
     const image = fs.existsSync(iconPath)
       ? nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 })
       : nativeImage.createEmpty();

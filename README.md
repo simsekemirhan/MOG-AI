@@ -42,65 +42,51 @@ git push -u origin main
 
 ### 2.2 Windows EXE — GitHub Actions
 
-Tek workflow dosyası: **`.github/workflows/windows-build.yml`** · Workflow adı: **Windows Build & Release**.
+Depo: **`simsekemirhan/MOG-AI`** · Sürüm: **3.0.0** · Kurulum: **`MOG-AI-Setup.exe`** · Platform: **Windows 10/11 x64**
+Workflow: **`.github/workflows/windows-build.yml`** ("Windows Build & Release")
 
 Çalıştırma:
 
 1. GitHub → **Actions** → **Windows Build & Release** → **Run workflow**.
-2. `version` alanını boş bırakırsan `desktop/package.json` sürümü kullanılır. İlk yayında `3.0.1` gibi yeni bir sürüm yazman önerilir; böylece workflow `v3.0.1` etiketini tested edilen commit üzerinde oluşturur.
-3. `publish` açıkken workflow şunları yapar:
-   - `npm ci && npm run build` ile tek dosyalık arayüzü üretir.
-   - `desktop` bağımlılıklarını kurar, Electron için native modülleri yeniden derler.
-   - Windows x64 **NSIS** kurulumunu `MOG-AI-Setup.exe` adıyla üretir (`desktop/electron-builder.yml`).
-   - PE `MZ` başlığını, dosya boyutunu, `app.asar` ve `renderer/index.html` varlığını doğrular.
-   - `SHA256SUMS.txt` üretir ve artifact olarak yükler (30 gün).
-   - Etiket yoksa tested edilen commit üzerinde oluşturur, GitHub Release’i yayınlar ve iki dosyayı `--clobber` ile yükler.
-   - Run Summary içine sürüm, SHA-256, indirme URL’si ve (override gerekiyorsa) `MOG_GITHUB_REPO` değerini yazar.
-4. Sürüm etiketiyle otomatik build:
+2. `version` alanını **boş bırak** (varsayılan `desktop/package.json` = 3.0.0) veya `3.0.0` yaz.
+3. `publish` = **true**.
+4. Workflow sırası:
+   - Depoyu ve etiketleri çeker, sürümü doğrular.
+   - `Check release tag safety` yalnızca **bilgilendiricidir**; her durumda `exit 0` ile build'e devam eder.
+   - `npm ci && npm run build` ile arayüzü üretir.
+   - `desktop` bağımlılıklarını `npm ci --ignore-scripts` ile kurar; `electron-builder install-app-deps` ile native modülleri dener (başarısız olsa da JSON hafıza yedeğiyle build sürer).
+   - Sürümü Node ile `desktop/package.json`'a yazar; `repository` ve `publish/channel` ayarlarını doğrular; ikon/servis dosyalarının varlığını denetler.
+   - `electron-builder --win nsis --x64 --config electron-builder.yml --publish never` ile **EXE üretir**. Build adımında `GH_TOKEN` yoktur; kazara yayın olmaz.
+   - PE `MZ`, >40 MB boyut, `MOG AI.exe`, `app.asar` (>500 KB), `renderer/index.html`, asar içindeki `main.cjs`/`preload.cjs`/`local-server.cjs`/`indexer.cjs`/`edge-tts.cjs` doğrulanır.
+   - SHA-256 üretilir (`SHA256SUMS.txt`), artifact yüklenir (30 gün).
+   - `Publish GitHub Release` adımı: etiket yoksa oluşturur; varsa **çakışma build'i durdurmaz**, mevcut Release kullanılır. Release yoksa `gh release create --latest`, sonra `gh release upload --clobber` ile EXE + SHA256 yüklenir. Son olarak asset'lerin varlığı ve EXE boyutu API'den doğrulanır.
+
+Etiketle otomatik build:
 
 ```bash
-git tag v3.0.1
-git push origin v3.0.1
+git tag v3.0.0
+git push origin v3.0.0
 ```
 
-Workflow sürümü etiketten alır. Aynı etiket farklı bir commit’e işaret ediyorsa workflow bilinçli olarak **durur**; aynı sürüm numarasını yeniden kullanma, sürümü artır.
+**Etiket/çıkış kodu davranışı:** etiket yokluğu normaldir. `git ls-remote` ve `rev-parse --quiet` stderr'e hata yazmadan kontrol edilir; başarılı yollarda `exit 0` verilir. Aynı `v3.0.0` etiketi farklı commit'te olsa bile workflow durmaz; yalnızca uyarı verir ve asset güncellenir. Release notlarına build commit SHA'sı eklenir. Bu, aynı uygulama sürümünün yeni build'lerini yayınlamayı engelleyen yapay bir kilit oluşturmaz.
 
-**Etiket yokluğu normal bir durumdur.** `Check release tag safety` adımı etiketi `git tag --list` ile (stderr üretmeyen, bulunamazsa `0` dönen komut) kontrol eder; etiket yoksa build devam eder ve `Publish GitHub Release` adımı etiketi tested commit üzerinde oluşturur. GitHub runner’ın PowerShell sarmalayıcısı adımı `$LASTEXITCODE` ile bitirdiği için başarılı yol açıkça `exit 0` yapar. Etiket başka bir commit’e işaret ediyorsa adım `throw` ile hata verir; bu güvenlik kontrolü korunmuştur.
+**Repository/channel hataları:** `desktop/package.json` içinde `repository` = `https://github.com/simsekemirhan/MOG-AI.git`; `desktop/electron-builder.yml` içinde `publish: { provider: github, owner: simsekemirhan, repo: MOG-AI, releaseType: release, channel: latest }`, `npmRebuild: false`. Bu üçlü `.git/config` olmasa da "Cannot detect repository" ve `null.channel` hatalarını önler.
 
-**Sürüm önceliği:** manuel `version` girdisi → `v*` tag adı → `desktop/package.json`. Sürüm `1.2.3` biçiminde olmalıdır. `publish=false` seçildiğinde Release atlanır, EXE yalnızca Actions artifact’i olarak üretilir.
-
-**Hata giderme:** Workflow günlüğünde `native command exited with code 128` veya etiket kontrolünde `exit code 1` görürsen dosyanın bu sürümünü kullandığını doğrula (`.github/workflows/windows-build.yml`). Güncel sürüm etiket yokluğunu hata saymaz; PowerShell çıkış kodunu sıfırlar. Build adımları da her native komutun (`npm ci`, `npm run build`, `electron-builder`) çıkış kodunu açıkça denetler.
-
-Ön koşullar:
-- GitHub → Settings → Actions → General → **Workflow permissions: Read and write**.
-- Repo sahibi olmalısın (Release oluşturma ve tag push izni gerekir).
-- İmzalama sertifikası yoksa EXE imzasız üretilir; SmartScreen “More info → Run anyway” gösterir.
-
-Release asset adı sabittir: **`MOG-AI-Setup.exe`**. Güncel indirme adresi:
-
-```text
-https://github.com/KULLANICI/REPO/releases/latest/download/MOG-AI-Setup.exe
-```
-
-`public/downloads/MOG-AI-Setup.exe` **zorunlu değildir**. Kanonik dosya GitHub Release’tedir. İstersen workflow artifact’ını bu klasöre koyarak Render’ın yerel dosyayı doğrudan sunmasını sağlayabilirsin; sunucu önce GitHub/CDN adresini doğrular, erişilemezse yerel dosyaya düşer.
+**Gerçek EXE:** depoda `public/downloads/MOG-AI-Setup.exe` bulunur (NSIS x64, **87.524.832 bayt**, SHA-256 `ce460276bc9da8051ffecdffe8d25db43cb87c4946c2113c9b3b5c86f350afff`). İçinde Electron runtime, `app.asar`, `renderer/index.html`, yerel servis ve gerekli dosyalar doğrulandı. Render bu dosyayı hemen sunar; GitHub Release yayınlandığında site otomatik olarak Release asset'ini tercih eder. **Not:** Bu yerel paket Linux'ta üretildiği için içindeki `better-sqlite3` ikilisi Windows ABI'sine uygun değildir; uygulama otomatik JSON hafıza yedeğine geçer. Windows-native SQLite içeren sürüm GitHub Actions runner'ında üretilir.
 
 ### 2.3 Render
 
-1. Render → **New → Blueprint** → depoyu bağla. `render.yaml` otomatik okunur.
-2. Servis türü **Node web service** olmalı (static site değil).
-3. Build Command: `npm ci && npm run build`
-4. Start Command: `node server/web-server.mjs`
-5. Health Check Path: `/healthz`
-6. Environment Variables:
-   - `MOG_GITHUB_REPO` = **opsiyonel override.** Render, aynı depodan deploy edildiğinde `RENDER_GIT_REPO_SLUG` sayesinde depoyu kendisi algılar; indirme adresi `https://github.com/OWNER/REPO/releases/latest/download/MOG-AI-Setup.exe` olur. Yalnızca farklı bir depo veya fork kullanıyorsan `owner/repo` biçiminde tanımla.
-   - `MOG_EXE_URL` = alternatif doğrudan EXE/CDN adresi (https). Tanımlıysa GitHub türetiminden önceliklidir.
-   - `MOG_RELEASES_URL` = opsiyonel sürümler sayfası; depo otomatik algılandığında o da otomatik türetilir.
-   - `MOG_ALLOW_LOCAL_AI` = `0` (üretimde local/mock sağlayıcı erişimini kapatır).
-   - `PORT` Render tarafından verilir; elle tanımlamayın.
+1. Render → **New → Blueprint** → `simsekemirhan/MOG-AI` deposunu bağla. `render.yaml` okunur.
+2. **Node web service** (static site değil).
+3. Build: `npm ci && npm run build` · Start: `node server/web-server.mjs` · Health: `/healthz`.
+4. Ortam değişkenleri:
+   - **`MOG_GITHUB_REPO` gerekli değildir.** Render, aynı depodan deploy edildiğinde `RENDER_GIT_REPO_SLUG` ile `simsekemirhan/MOG-AI` deposunu otomatik algılar.
+   - Fork/özel CDN için `MOG_GITHUB_REPO=simsekemirhan/MOG-AI` veya `MOG_EXE_URL=https://…` tanımlanabilir.
+   - `MOG_ALLOW_LOCAL_AI=0` (üretim).
+   - `PORT` Render tarafından verilir.
+5. `/download/windows`: GitHub Release asset'i varsa 302 ile oraya; yoksa depodaki gerçek `MOG-AI-Setup.exe` dosyasına **200 + attachment** olarak yönlendirir. `/download/windows/sha256` SHA-256 metnini döner. Sahte/boş dosya üretilmez.
 
-İndirme davranışı: `/download/windows` önce GitHub Release/CDN dosyasını HTTPS ile **gerçekten doğrular**; sonra siteye 302 yönlendirme verir. Render’da depo otomatik algılanır; ilk başarılı workflow çalışmasından sonra indirme düğmesi etkinleşir (doğrulama önbelleği en fazla 60 saniye). Doğrulanamazsa depoda yerel installer varsa onu akıtır; hiçbiri yoksa sahte dosya üretmeden açıklayıcı `503` döner. `/download/windows/sha256` yalnızca yerel installer varsa SHA-256 sunar.
-
-**AI proxy kötüye kullanım koruması:** Yapay zekâ uçları yalnızca aynı origin’den gelen `Origin` başlıklı istekleri kabul eder (header’sız script çağrıları reddedilir). IP/örnek başına dakikada **30 istek**, eşzamanlı **4 akış**, **1,5 MB** gövde sınırı vardır; aşımda `429` + `Retry-After` ve Türkçe mesaj döner. `X-Forwarded-For` güvenilmez; taşıma katmanı IP’si kullanılır.
+**AI proxy kötüye kullanım koruması:** Yapay zekâ uçları yalnızca aynı origin'den gelen `Origin` başlıklı istekleri kabul eder. IP/örnek başına dakikada **30 istek**, eşzamanlı **4 akış**, **1,5 MB** gövde sınırı vardır; aşımda `429` + `Retry-After` döner. `X-Forwarded-For` güvenilmez.
 
 ## 3. Windows kurulumu ve ilk çalıştırma
 

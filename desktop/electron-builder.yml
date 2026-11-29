@@ -1,15 +1,24 @@
 appId: ai.mog.desktop
 productName: MOG AI
 copyright: Copyright © 2026 MOG AI
+
+# Native modüller workflow içinde ayrıca ele alınır. Paketleme sırasında
+# yeniden derleme denenirse Windows runner'da node-gyp hatası tüm build'i
+# düşürebilir; MOG, SQLite yoksa JSON hafıza yedeğine geçer.
+npmRebuild: false
+buildDependenciesFromSource: false
+
 asar: true
 asarUnpack:
   - "**/*.node"
   - node_modules/better-sqlite3/**
   - scripts/**
   - assets/**
+
 directories:
   output: release
   buildResources: assets
+
 files:
   - main.cjs
   - preload.cjs
@@ -20,13 +29,23 @@ files:
   - assets/**
   - package.json
   - node_modules/**
+  - "!node_modules/.cache/**"
+  - "!node_modules/electron/dist/**"
+  - "!node_modules/electron-builder/**"
+
 extraResources:
+  # Vite tek dosyalık arayüzü buraya kopyalanır; main.cjs process.resourcesPath
+  # üzerinden bu dizini yükler. Kurulumdan sonra tarayıcıya sunulan arayüz.
   - from: ../dist
     to: renderer
     filter:
       - "**/*"
-      # Do not nest the installer inside the installed app payload.
       - "!downloads/**"
+  - from: assets
+    to: assets
+    filter:
+      - "**/*"
+
 win:
   target:
     - target: nsis
@@ -35,6 +54,8 @@ win:
   icon: assets/icon.ico
   artifactName: MOG-AI-Setup.${ext}
   requestedExecutionLevel: asInvoker
+  verifyUpdateCodeSignature: false
+
 nsis:
   oneClick: false
   perMachine: false
@@ -45,3 +66,14 @@ nsis:
   shortcutName: MOG AI
   runAfterFinish: true
   deleteAppDataOnUninstall: false
+  unicode: true
+
+# .git/config olmasa bile depo ve kanal bilinir. Build her zaman
+# "--publish never" ile çalışır; bu blok yalnızca latest.yml/app-update.yml
+# üretimini doğru yapar. Yükleme GitHub Actions Release adımındadır.
+publish:
+  provider: github
+  owner: simsekemirhan
+  repo: MOG-AI
+  releaseType: release
+  channel: latest

@@ -15,9 +15,11 @@ export interface ReleaseInfo {
 
 const INSTALLER_FILE = "MOG-AI-Setup.exe";
 
-// Only use a build-time URL when explicitly provided. The canonical installer
-// is published by GitHub Actions; do not invent a local /downloads path.
-const BAKED_EXE_URL = String(import.meta.env?.VITE_MOG_EXE_URL ?? "").trim();
+// The repository ships a verified real installer at public/downloads (served
+// as /downloads/MOG-AI-Setup.exe). This fallback lets a purely static preview
+// download it even when /api/version is unavailable. Pass VITE_MOG_EXE_URL to
+// override it (for example with the GitHub Release asset URL).
+const BAKED_EXE_URL = String(import.meta.env?.VITE_MOG_EXE_URL ?? "/downloads/MOG-AI-Setup.exe").trim();
 const BAKED_RELEASES_URL = String(import.meta.env?.VITE_MOG_RELEASES_URL ?? "").trim();
 
 export async function getReleaseInfo(): Promise<ReleaseInfo> {
