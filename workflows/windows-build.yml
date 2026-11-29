@@ -1,0 +1,247 @@
+name: Windows Build & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Sürüm (örn. 3.0.1). Boş bırakılırsa desktop/package.json kullanılır."
+        required: false
+        default: ""
+        type: string
+      publish:
+        description: "GitHub Release oluştur/güncelle"
+        required: true
+        default: true
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mog-windows-release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build-windows:
+    name: MOG AI Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      sha256: ${{ steps.verify.outputs.sha256 }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+
+      - name: Resolve version and tag
+        id: meta
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_PUBLISH: ${{ github.event.inputs.publish }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $version = ""
+          if ($env:INPUT_VERSION) {
+            $version = $env:INPUT_VERSION.Trim().TrimStart("v")
+          } elseif ($env:REF_TYPE -eq "tag" -and $env:REF_NAME -like "v*") {
+            $version = $env:REF_NAME.TrimStart("v")
+          } else {
+            $version = (Get-Content "desktop/package.json" -Raw | ConvertFrom-Json).version
+          }
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Geçersiz sürüm: '$version'. 1.2.3 biçiminde olmalı."
+          }
+          $publish = if ($env:INPUT_PUBLISH) { $env:INPUT_PUBLISH } else { "true" }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag=v$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "publish=$publish" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "MOG AI v$version · publish=$publish"
+
+      - name: Check release tag safety
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          $tagCommit = git rev-list -n 1 "refs/tags/$env:TAG" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $tagCommit) {
+            if ($tagCommit.Trim() -ne $env:SHA) {
+              throw "$env:TAG etiketi başka bir commit'e işaret ediyor. Aynı sürüm numarasını yeniden kullanma; sürümü artır."
+            }
+            Write-Host "Etiket mevcut ve doğru commit'te: $env:TAG"
+          } else {
+            Write-Host "Etiket yok; publish adımında oluşturulacak: $env:TAG"
+          }
+
+      - name: Build web UI
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Prepare renderer payload
+        run: |
+          if (!(Test-Path "dist/index.html")) {
+            throw "Arayüz derlemesi bulunamadı: dist/index.html"
+          }
+          # Depoda bulunabilecek eski kurulum dosyası uygulamanın içine gömülmesin.
+          Remove-Item -Recurse -Force "dist/downloads" -ErrorAction SilentlyContinue
+          $size = (Get-Item "dist/index.html").Length
+          if ($size -lt 100KB) {
+            throw "Arayüz çıktısı beklenenden küçük: $size bayt"
+          }
+          Write-Host "Renderer hazır: $size bayt"
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        env:
+          npm_config_ignore_scripts: "true"
+        run: npm ci --no-audit --no-fund
+
+      - name: Rebuild native modules for Electron
+        working-directory: desktop
+        continue-on-error: true
+        run: npx electron-builder install-app-deps
+
+      - name: Apply requested version
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $pkg = Get-Content "desktop/package.json" -Raw | ConvertFrom-Json
+          if ($pkg.version -ne $env:VERSION) {
+            $pkg.version = $env:VERSION
+            $pkg | ConvertTo-Json -Depth 30 | Set-Content "desktop/package.json" -Encoding utf8
+            Write-Host "desktop/package.json sürümü $($env:VERSION) olarak ayarlandı."
+          }
+
+      - name: Build Windows x64 NSIS installer
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          GH_TOKEN: ${{ github.token }}
+        run: npx electron-builder --win nsis --x64 --config electron-builder.yml --publish never
+
+      - name: Verify installer and write SHA-256
+        id: verify
+        run: |
+          $exe = "desktop/release/MOG-AI-Setup.exe"
+          if (!(Test-Path $exe)) {
+            throw "Kurulum dosyası üretilemedi: $exe"
+          }
+          $bytes = (Get-Item $exe).Length
+          if ($bytes -lt 20MB) {
+            throw "Kurulum dosyası şüpheli derecede küçük: $bytes bayt"
+          }
+          $stream = [System.IO.File]::OpenRead((Resolve-Path $exe))
+          $magic = [byte[]]::new(2)
+          [void]$stream.Read($magic, 0, 2)
+          $stream.Close()
+          if ($magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) {
+            throw "Dosya geçerli bir Windows PE değil (MZ başlığı yok)."
+          }
+          $renderer = "desktop/release/win-unpacked/resources/renderer/index.html"
+          $asar = "desktop/release/win-unpacked/resources/app.asar"
+          if (!(Test-Path $renderer)) { throw "Renderer paket içinde bulunamadı: $renderer" }
+          if (!(Test-Path $asar) -or (Get-Item $asar).Length -lt 100KB) {
+            throw "Electron app.asar eksik veya bozuk."
+          }
+          $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$sha  MOG-AI-Setup.exe" | Set-Content "desktop/release/SHA256SUMS.txt" -Encoding utf8
+          "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "MOG-AI-Setup.exe üretildi: $([math]::Round($bytes / 1MB, 1)) MB"
+          Write-Host "SHA-256: $sha"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MOG-AI-Setup-windows-x64
+          path: |
+            desktop/release/MOG-AI-Setup.exe
+            desktop/release/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tagCommit = git rev-list -n 1 "refs/tags/$env:TAG" 2>$null
+          if ($LASTEXITCODE -ne 0 -or -not $tagCommit) {
+            git tag "$env:TAG" "$env:GITHUB_SHA"
+            if ($LASTEXITCODE -ne 0) { throw "Etiket oluşturulamadı: $env:TAG" }
+            git push origin "$env:TAG"
+            if ($LASTEXITCODE -ne 0) { throw "Etiket push edilemedi: $env:TAG" }
+          } elseif ($tagCommit.Trim() -ne $env:GITHUB_SHA) {
+            throw "$env:TAG etiketi başka bir commit'e işaret ediyor ($($tagCommit.Trim())). Aynı sürüm numarasını yeniden kullanma; sürümü artır."
+          }
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --verify-tag --title "MOG AI v$env:VERSION" --generate-notes
+            if ($LASTEXITCODE -ne 0) { throw "GitHub Release oluşturulamadı." }
+          } else {
+            Write-Host "Mevcut GitHub Release güncellenecek: $env:TAG"
+          }
+          gh release upload $env:TAG "desktop/release/MOG-AI-Setup.exe" "desktop/release/SHA256SUMS.txt" --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Kurulum dosyası Release'e yüklenemedi." }
+          gh release edit $env:TAG --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw "Release yayınlanamadı." }
+
+      - name: Write run summary
+        if: always()
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          SHA256: ${{ steps.verify.outputs.sha256 }}
+          PUBLISHED: ${{ steps.meta.outputs.publish }}
+        run: |
+          $repo = "${{ github.repository }}"
+          $lines = @(
+            "## MOG AI Windows build",
+            "",
+            "| Alan | Değer |",
+            "| --- | --- |",
+            "| Sürüm | ``$env:VERSION`` |",
+            "| Etiket | ``$env:TAG`` |",
+            "| Yayın | ``$env:PUBLISHED`` |",
+            "| SHA-256 | ``$env:SHA256`` |",
+            "| İmza | Yok (SmartScreen: More info → Run anyway) |"
+          )
+          if ($env:PUBLISHED -eq "true") {
+            $lines += @(
+              "| İndirme | https://github.com/$repo/releases/latest/download/MOG-AI-Setup.exe |",
+              "",
+              "Render, depoyu ``RENDER_GIT_REPO_SLUG`` ile otomatik algılar; farklı depo için ``MOG_GITHUB_REPO=$repo`` override edilebilir.",
+              "",
+              "Site indirme ucu: ``/download/windows`` → GitHub Release asset'ine yönlendirir."
+            )
+          } else {
+            $lines += @(
+              "",
+              "Yayın atlandı (``publish=false``). EXE yalnızca Actions artifact olarak indirilebilir."
+            )
+          }
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
