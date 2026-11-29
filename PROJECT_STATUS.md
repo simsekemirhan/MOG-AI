@@ -3,6 +3,47 @@
 Son güncelleme: 28.11.2026
 Sürüm: 3.0.0 (web + yerel servis) · masaüstü köprüsü v3.0.0 · yayın hattı v3.1
 
+## 3.4 güncellemesi — Tek workflow ile Windows build & GitHub Release
+
+- [x] İstenen dosya oluşturuldu: **`.github/workflows/windows-build.yml`** (workflow adı: **Windows Build & Release**). Eski/çift tetiklemeli `build-windows.yml` kaldırıldı.
+- [x] Tetikleyiciler: `workflow_dispatch` (opsiyonel `version`, `publish` boolean) ve `v*` etiket push’u. `contents: write`, eşzamanlılık kilidi, 45 dk timeout.
+- [x] Node 22 + iki lockfile cache; sürüm önceliği: manuel input → tag → `desktop/package.json`; `^\d+\.\d+\.\d+$` doğrulaması.
+- [x] Build: `npm ci && npm run build` → renderer boyut kontrolü → `dist/downloads` temizliği (eski gömülü EXE uygulamaya girmesin) → `desktop npm ci --ignore-scripts` → `electron-builder install-app-deps` (non-fatal: SQLite başarısız olsa da JSON fallback ile kurulum üretilir) → `electron-builder --win nsis --x64`.
+- [x] Doğrulama: `MOG-AI-Setup.exe` boyutu (>20 MB), PE `MZ` başlığı, `resources/renderer/index.html`, `app.asar` (>100 KB), SHA-256 + `SHA256SUMS.txt`.
+- [x] Artifact: `MOG-AI-Setup-windows-x64` (30 gün).
+- [x] Release: tag yoksa tested commit üzerinde oluşturup push eder; aynı tag farklı commit’teyse **bilinçli durur**; `gh release create --verify-tag --generate-notes`, `upload --clobber`, `edit --draft=false --latest`.
+- [x] Run Summary: sürüm, tag, SHA-256, indirme URL’si ve Render `MOG_GITHUB_REPO` değeri.
+- [x] `desktop/package.json` içindeki sahte `repository` URL’si kaldırıldı; `electron-builder.yml`’de publish bloğu yok, `--publish never` kullanılıyor.
+- [x] YAML ayrıştırma testi geçti; 13 adım ve kullanılan action’lar doğrulandı. Root `npm ci`/`npm run build`, desktop lockfile `npm ci --dry-run` başarılı.
+- [ ] Workflow’un gerçek GitHub runner’da çalıştırılması ve Release asset’inin oluşması kullanıcı tarafından yapılmalı (bu ortamda GitHub runner yok).
+- [ ] EXE imzalama sertifikası yok; SmartScreen uyarısı beklenir.
+
+## 3.3 güncellemesi — Gerçek EXE, güvenli AI proxy ve zorunlu dağıtım
+
+- [x] Windows x64 NSIS paketleme yapılandırması doğrulandı; **kanonik `MOG-AI-Setup.exe` artık GitHub Actions tarafından üretilir.** Önceki oturumda yerel olarak derlenen 84 MB EXE bu çalışma ortamında korunmadı ve depoya commit edilmedi. İndirme için workflow çalıştırılmalı ve Render’a `MOG_GITHUB_REPO` girilmelidir.
+- [x] Workflow her build için SHA-256 üretir (`SHA256SUMS.txt`, Release asset’i). Yerel installer varsa `/download/windows/sha256` bu dosyayı sunar; yoksa uç nokta 404 döner.
+- [x] Render sunucusu, yapılandırılmış GitHub/CDN sürümünü önce doğrular; erişilemezse depoda yerel installer varsa onu akıtır. **İlk Release’ten sonra `MOG_GITHUB_REPO` zorunludur**; yoksa `/api/version` `available:false` ve `/download/windows` açıklayıcı 503 döner. Sahte indirme üretilmez.
+- [x] GitHub Actions: Windows runner, sürüm etiketli Release, `SHA256SUMS`, artifact; CI için Windows-native SQLite.
+- [x] AI proxy: aynı origin zorunlu (`Origin` header’sız reddedilir), IP/örnek başına dakikada 30 istek, 4 eşzamanlı akış, 1,5 MB gövde, `Retry-After`; X-Forwarded-For’a güvenilmez.
+- [x] Evren AI: otomatik Base URL/model, `/models`, streaming, 401/403/404/429 DNS/SSRF mesajları, reasoning otomatik çıkarımı; model + stream proxy Render ve masaüstünde main process üzerinden.
+- [x] Anahtar güvenliği: DOM/URL/log redaksiyonu, masaüstünde `safeStorage`, sadece `rememberKey` açıksa kalıcı.
+- [x] `npm ci`, `npm run build`, `npx tsc --noEmit`, tüm Node `--check` temiz.
+- [ ] Bu depodaki EXE Linux’ta üretildiği için Windows-native `better-sqlite3` yok; JSON hafıza fallback’i devrede. Windows-native SQLite ve imza için GitHub Actions EXE’si gerekir.
+- [ ] Kurulumun gerçek Windows makinesinde SmartScreen sonrası çalıştırılması kullanıcı tarafından doğrulanmalı.
+
+## 3.2 güncellemesi — Evren AI bağlantı düzeltmesi
+
+- [x] Evren AI seçildiğinde Base URL `https://evren-llmapi.ssyz.org.tr/v1` ve model `deepseek-v4.1-flash` otomatik, salt-okunur; yalnızca API anahtarı girilir. Eski localStorage kayıtları da Evren için doğru adrese normalize edilir.
+- [x] OpenAI uyumlu `/chat/completions` + gerçek `GET /models` model keşfi; modeller datalist ve seçilebilir çipler olarak gösterilir.
+- [x] `reasoning_effort` Evren’de desteklenmediği için istek gövdesine eklenmez; UI parametreyi “otomatik ayıklanır” olarak devre dışı gösterir.
+- [x] 4 kademeli istek adayı: tam → `max_completion_tokens` → sade → `stream:false`; 400/422 parametre hatalarında otomatik sadeleştirme.
+- [x] CORS çözümü: Render’da `/api/ai/models` ve `/api/ai/stream` same-origin proxy; masaüstünde `mog:ai-models`, `mog:ai-stream` ve yerel servis uçları. Anahtar URL/DOM/loglarda değil; hata mesajlarında `Bearer [anahtar gizlendi]` redaksiyonu.
+- [x] Proxy güvenliği: cross-site reddi, yalnızca https (yerel mock için opsiyonel loopback), DNS rebinding/özel ağ SSRF reddi, boyut sınırı, 75 sn streaming / 45 sn test zaman aşımı.
+- [x] 401/403/404/429/DNS/ağ için ayrı, eyleme dönük Türkçe mesajlar; `terms_not_accepted` özel yönlendirmesi; kimlik/endpoint/modeller/streaming kontrolleri ayrı gösterilir.
+- [x] Yalnızca anahtar girildiğinde veya alan kaybedildiğinde model isteği; her tuş vuruşunda istek yok.
+- [x] Testler: mock sağlayıcı ile models + streaming + chat + TTS; gerçek Evren uç noktasına sahte anahtar → gerçek 401; Render proxy ve masaüstü köprü uçları; redaksiyon.
+- [ ] Gerçek kullanıcı anahtarıyla canlı başarı testi kullanıcı tarafından yapılmalı (anahtar bu ortamda yok).
+
 ## 3.1 güncellemesi — Windows dağıtımı, gerçek ses spektrumu
 
 ### EXE, GitHub Releases ve Render
@@ -96,7 +137,7 @@ Sürüm: 3.0.0 (web + yerel servis) · masaüstü köprüsü v3.0.0 · yayın ha
 - [x] Tek örnek kilidi, tepsi, masaüstü/Başlat menüsü kısayolları (NSIS), tepside çalışma, `--hidden` ile açılışta gizli başlatma.
 - [x] **Windows açılışında başlat:** Ayarlar ve tepsi menüsünde; `app.setLoginItemSettings({ openAtLogin, openAsHidden, args:["--hidden"] })`.
 - [x] Pencere gizliyken sesli aktivasyon: `backgroundThrottling:false`; mikrofon düğmesi/`Ctrl+Shift+M` ile kapatılabilir.
-- [x] GitHub Actions Windows runner + NSIS workflow (`.github/workflows/build-windows.yml`) ile terminal/VS Code gerektirmeyen kurulum üretimi.
+- [x] GitHub Actions Windows runner + NSIS workflow (`.github/workflows/windows-build.yml`) ile terminal/VS Code gerektirmeyen kurulum üretimi.
 - [x] Performans modu: parçacık/nöral ağ/scanline azaltma, ~30 FPS sınırı, gizliyken 10 sn yerine 45 sn telemetri.
 - [x] IPC güvenliği korundu: tüm yeni indeks/otomatik başlatma kanalları sender doğrulaması ve tipli callbacks ile çalışır; serbest komut yok.
 - [ ] EXE'nin gerçek Windows 10/11'de bu ortamda paketlenip çalıştırılması (Linux sandbox; workflow Windows runner kullanır).

@@ -185,17 +185,19 @@ function startLocalServer(options = {}) {
 
   async function aiStream(req, res, payload) {
     const target = validateAiUrl(payload?.url);
-    if (!target) return json(res, 400, { ok: false, message: "Güvenli olmayan sağlayıcı adresi reddedildi." });
+    if (!target) return json(res, 400, { ok: false, status: 400, message: "Base URL geçerli bir https adresi değil veya güvenlik kontrolünden geçmedi." });
     if (!loop(target.hostname)) {
       // Reject hostnames that resolve to private/loopback addresses (SSRF).
+      let addresses;
       try {
-        const addresses = await dns.lookup(target.hostname, { all: true, verbatim: true });
-        const forbidden = /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|0\.|::1$|fc00:|fd[0-9a-f]{2}:|fe80:)/i;
-        if (!addresses.length || addresses.some((entry) => forbidden.test(entry.address))) {
-          return json(res, 400, { ok: false, message: "Sağlayıcı adresi özel ağa çözümleniyor; reddedildi." });
-        }
+        addresses = await dns.lookup(target.hostname, { all: true, verbatim: true });
       } catch {
-        return json(res, 400, { ok: false, message: "Sağlayıcı alan adı çözümlenemedi." });
+        return json(res, 502, { ok: false, status: 502, message: `Sağlayıcı alan adı çözümlenemedi (DNS): ${target.hostname}.` });
+      }
+      const forbidden = /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|0\.|::1$|fc00:|fd[0-9a-f]{2}:|fe80:)/i;
+      if (!addresses.length) return json(res, 502, { ok: false, status: 502, message: "Sağlayıcı alan adı için IP bulunamadı." });
+      if (addresses.some((entry) => forbidden.test(entry.address))) {
+        return json(res, 400, { ok: false, message: "Sağlayıcı adresi özel ağa çözümleniyor; reddedildi." });
       }
     }
     const h = { "Content-Type": "application/json", Accept: "text/event-stream, application/json" };
@@ -272,7 +274,49 @@ function startLocalServer(options = {}) {
       const hb = setInterval(() => { try { res.write(": ping\n\n"); } catch { clearInterval(hb); } }, 25000);
       req.on("close", () => { clearInterval(hb); events.delete(res); }); return;
     }
+    if (p === "/api/capabilities") return json(res, 200, { ok: true, version: APP_VERSION, aiProxy: true, models: true, streaming: true });
     if (p === "/api/ai/stream" && req.method === "POST") { if (!authed(req, url)) return json(res, 401, { ok: false, message: "Yetkisiz." }); return aiStream(req, res, await readBody(req)); }
+    if (p === "/api/ai/models" && req.method === "POST") {
+      if (!authed(req, url)) return json(res, 401, { ok: false, message: "Yetkisiz." });
+      const payload = await readBody(req);
+      const target = validateAiUrl(payload?.url);
+      if (!target) return json(res, 400, { ok: false, status: 400, message: "Base URL geçerli bir https adresi değil veya güvenlik kontrolünden geçmedi." });
+      if (!loop(target.hostname)) {
+        try {
+          const addresses = await dns.lookup(target.hostname, { all: true, verbatim: true });
+          const forbidden = /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.|0\.|::1$|fc00:|fd[0-9a-f]{2}:|fe80:)/i;
+          if (!addresses.length || addresses.some((entry) => forbidden.test(entry.address))) return json(res, 400, { ok: false, message: "Sağlayıcı adresi özel ağa çözümleniyor; reddedildi." });
+        } catch {
+          return json(res, 400, { ok: false, message: "Sağlayıcı alan adı çözümlenemedi." });
+        }
+      }
+      const headers = { "Content-Type": "application/json", Accept: "application/json" };
+      for (const [name, value] of Object.entries(payload?.headers || {})) {
+        if (typeof value === "string" && !/^(host|content-length|connection|cookie|origin|referer|sec-)/i.test(name)) headers[name] = value;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 20000);
+      try {
+        const response = await fetch(target, { method: "GET", headers, signal: controller.signal, redirect: "error" });
+        const detail = await response.text();
+        let ids = [];
+        try {
+          const data = JSON.parse(detail);
+          const list = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
+          for (const item of list) {
+            const id = typeof item === "string" ? item : item?.id;
+            if (typeof id === "string" && id) ids.push(id);
+          }
+        } catch {
+          /* non-JSON */
+        }
+        return json(res, 200, { ok: response.ok, status: response.status, models: [...new Set(ids)].map((id) => ({ id })), message: response.ok ? undefined : detail.slice(0, 500) });
+      } catch {
+        return json(res, 200, { ok: false, status: 502, models: [], message: "Model listesine ulaşılamadı." });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     if (p.startsWith("/api/")) {
       if (!authed(req, url)) return json(res, 401, { ok: false, message: "Yetkisiz yerel servis çağrısı." });
       const b = req.method === "POST" ? await readBody(req) : {};

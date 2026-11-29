@@ -174,6 +174,9 @@ function createHttpBridge(base: string, token: string): MogBridge {
 
     synthesizeSpeech: (text, voice, options) => post<{ ok: boolean; message?: string; audio?: string; mime?: string }>("/api/tts", { text, voice, rate: options?.rate, pitch: options?.pitch }, 45_000),
 
+    listModels: (payload) =>
+      post<{ ok: boolean; status?: number; models?: Array<{ id: string }>; message?: string }>("/api/ai/models", payload, 25_000),
+
     streamChat: (payload, onEvent) => {
       const controller = new AbortController();
       void (async () => {

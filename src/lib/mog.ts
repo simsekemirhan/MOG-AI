@@ -60,6 +60,27 @@ export interface BridgeResult {
   message?: string;
 }
 
+export interface ModelInfo {
+  id: string;
+  label?: string;
+}
+
+export interface ModelListResult {
+  ok: boolean;
+  models: ModelInfo[];
+  status?: number;
+  message?: string;
+  endpoint: string;
+  source?: "bridge" | "proxy" | "direct";
+  retryAfter?: number;
+}
+
+export interface ProviderCapabilities {
+  reasoning: boolean;
+  models: boolean;
+  streaming: boolean;
+}
+
 export type IndexEntryKind = "file" | "folder" | "app";
 
 export interface SpectrumBands {
@@ -135,6 +156,10 @@ export interface MogBridge {
     voice?: string,
     options?: { rate?: number; pitch?: number }
   ) => Promise<{ ok: boolean; message?: string; audio?: string; mime?: string }>;
+  listModels?: (payload: {
+    url: string;
+    headers: Record<string, string>;
+  }) => Promise<{ ok: boolean; status?: number; models?: ModelInfo[]; message?: string }>;
   streamChat?: (
     payload: { url: string; headers: Record<string, string>; body: string },
     onEvent: (event: {
@@ -652,6 +677,30 @@ export function normalizeBaseUrl(baseUrl: string): string {
 export function modelsUrl(baseUrl: string): string {
   const clean = baseUrl.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/i, "");
   return `${clean}/models`;
+}
+
+/** Evren AI must always resolve to its official compatible endpoint. */
+export function effectiveBaseUrl(settings: Settings): string {
+  if (settings.provider === "evren") return PROVIDERS.evren.baseUrl;
+  return settings.baseUrl.trim() || PROVIDERS[settings.provider].baseUrl;
+}
+
+export function effectiveModel(settings: Settings): string {
+  const model = settings.model.trim();
+  if (settings.provider === "evren" && !model) return PROVIDERS.evren.model;
+  return model || PROVIDERS[settings.provider].model;
+}
+
+/** Reasoning parameters are only sent to providers/models that support them. */
+export function providerCapabilities(settings: Settings): ProviderCapabilities {
+  const model = effectiveModel(settings).toLowerCase();
+  if (settings.provider === "evren") return { reasoning: false, models: true, streaming: true };
+  if (settings.provider === "ollama") return { reasoning: false, models: true, streaming: true };
+  if (settings.provider === "deepseek") return { reasoning: false, models: true, streaming: true };
+  if (settings.provider === "openai") {
+    return { reasoning: /^(o1|o3|o4|gpt-5)/i.test(model), models: true, streaming: true };
+  }
+  return { reasoning: false, models: true, streaming: true };
 }
 
 export function stripForSpeech(text: string, language: Language = "tr-TR"): string {

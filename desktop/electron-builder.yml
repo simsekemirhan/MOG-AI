@@ -25,6 +25,8 @@ extraResources:
     to: renderer
     filter:
       - "**/*"
+      # Do not nest the installer inside the installed app payload.
+      - "!downloads/**"
 win:
   target:
     - target: nsis
@@ -43,6 +45,3 @@ nsis:
   shortcutName: MOG AI
   runAfterFinish: true
   deleteAppDataOnUninstall: false
-publish:
-  provider: github
-  releaseType: release

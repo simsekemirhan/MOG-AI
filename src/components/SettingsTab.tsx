@@ -33,17 +33,17 @@ import {
   Zap,
 } from "lucide-react";
 import { useMog } from "@/state/MogContext";
-import { PROVIDERS, maskKey, type ProviderId, type ReasoningEffort, type TtsEngine } from "@/lib/mog";
+import { PROVIDERS, maskKey, providerCapabilities, type ModelInfo, type ProviderId, type ReasoningEffort, type TtsEngine } from "@/lib/mog";
 import { voiceQualityLabel } from "@/hooks/useVoice";
-import { testProvider } from "@/lib/ai";
+import { listModels, testProvider, type ConnectionTestResult } from "@/lib/ai";
 import { Field, SectionHeading, StatusDot, Switch, inputClass } from "@/components/ui";
 import { cn } from "@/utils/cn";
 
 type TestState =
   | { status: "idle" }
   | { status: "testing" }
-  | { status: "success"; message: string; latency: number }
-  | { status: "error"; message: string; latency: number };
+  | { status: "success"; message: string; latency: number; result: ConnectionTestResult }
+  | { status: "error"; message: string; latency: number; result: ConnectionTestResult };
 
 const PROVIDER_ICONS: Record<ProviderId, typeof Cloud> = {
   evren: Orbit,
@@ -89,7 +89,11 @@ export function SettingsTab() {
   const [headerValue, setHeaderValue] = useState("");
   const [newExclusion, setNewExclusion] = useState("");
   const [newRoot, setNewRoot] = useState("");
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const [modelsState, setModelsState] = useState<"idle" | "loading" | "ok" | "error">("idle");
+  const [modelsMessage, setModelsMessage] = useState("");
   const provider = PROVIDERS[settings.provider];
+  const capabilities = providerCapabilities(settings);
   const headerEntries = Object.entries(settings.customHeaders ?? {});
 
   useEffect(() => {
@@ -103,6 +107,51 @@ export function SettingsTab() {
     settings.reasoningEffort,
   ]);
 
+  const loadModels = async (): Promise<void> => {
+    if (providerStatus !== "online") {
+      setModels([]);
+      setModelsState("idle");
+      setModelsMessage("");
+      return;
+    }
+    setModelsState("loading");
+    setModelsMessage("");
+    const result = await listModels(settings);
+    if (result.ok) {
+      setModels(result.models);
+      setModelsState("ok");
+      setModelsMessage(`${result.models.length} model API’den alındı.`);
+      if (settings.provider === "evren" && !settings.model.trim()) {
+        updateSettings({ model: PROVIDERS.evren.model });
+      }
+    } else {
+      setModels(result.models ?? []);
+      setModelsState("error");
+      setModelsMessage(result.message ?? "Model listesi alınamadı.");
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!settings.apiKey.trim()) {
+      setModels([]);
+      setModelsState("idle");
+      setModelsMessage("");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      void loadModels();
+    }, 700);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // Anahtar yazılırken istek gönderilmez; sağlayıcı/adres değişiminde veya
+    // anahtar alanından çıkıldığında model listesi yenilenir.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.provider, settings.baseUrl, settings.customHeaders]);
+
   useEffect(() => {
     setMicTesting(voice.listening);
   }, [voice.listening]);
@@ -112,10 +161,14 @@ export function SettingsTab() {
     setTest({ status: "testing" });
     const result = await testProvider(settings);
     reportConnection(result.ok);
+    if (result.models?.length) {
+      setModels(result.models.map((id) => ({ id })));
+      setModelsState("ok");
+    }
     setTest(
       result.ok
-        ? { status: "success", message: result.message, latency: result.latency }
-        : { status: "error", message: result.message, latency: result.latency }
+        ? { status: "success", message: result.message, latency: result.latency, result }
+        : { status: "error", message: result.message, latency: result.latency, result }
     );
   };
 
@@ -209,9 +262,11 @@ export function SettingsTab() {
             <p className="text-[8.5px] leading-relaxed text-zinc-600">
               {settings.provider === "evren" ? (
                 <>
-                  <span className="text-zinc-300">Evren AI:</span> evren_llm_ anahtarı, OpenAI uyumlu gateway. İlk
-                  kullanımda kullanım koşullarını hesabından kabul etmen gerekir; MOG bunu otomatik kabul etmez.
-                  Streaming ve reasoning desteklenir.
+                  <span className="text-zinc-300">Evren AI:</span> yalnızca <code className="text-zinc-400">evren_llm_…</code> API
+                  anahtarını gir. Base URL <code className="text-zinc-400">https://evren-llmapi.ssyz.org.tr/v1</code> ve model{" "}
+                  <code className="text-zinc-400">deepseek-v4.1-flash</code> otomatik yapılandırılır. OpenAI uyumlu{" "}
+                  <code className="text-zinc-400">/chat/completions</code> ve <code className="text-zinc-400">/models</code> kullanılır.
+                  <code className="text-zinc-400"> reasoning_effort</code> bu sağlayıcıda desteklenmediği için istekten otomatik çıkarılır.
                 </>
               ) : settings.provider === "ollama" ? (
                 <>Yerel ve ücretsiz. Ollama açık olmalı; CORS için OLLAMA_ORIGINS ayarla.</>
@@ -225,28 +280,38 @@ export function SettingsTab() {
           </div>
 
           <div className="space-y-2.5 rounded-xl border border-white/[0.065] bg-white/[0.018] p-3">
-            <Field label="Base URL" hint="OpenAI uyumlu" htmlFor="base-url">
+            <Field label="Base URL" hint={settings.provider === "evren" ? "otomatik · kilitli" : "OpenAI uyumlu"} htmlFor="base-url">
               <input
                 id="base-url"
-                value={settings.baseUrl}
+                value={settings.provider === "evren" ? PROVIDERS.evren.baseUrl : settings.baseUrl}
                 onChange={(event) => updateSettings({ baseUrl: event.target.value })}
                 placeholder="https://api.deepseek.com/v1"
-                className={cn(inputClass, "font-mono-ui text-[10.5px]")}
+                readOnly={settings.provider === "evren"}
+                aria-readonly={settings.provider === "evren"}
+                className={cn(inputClass, "font-mono-ui text-[10.5px]", settings.provider === "evren" && "cursor-not-allowed text-zinc-400 opacity-80")}
                 spellCheck={false}
                 autoComplete="off"
               />
             </Field>
             <div className="grid grid-cols-2 gap-2">
-              <Field label="Model" htmlFor="model-name">
+              <Field label="Model" hint={settings.provider === "evren" ? "varsayılan: deepseek-v4.1-flash" : undefined} htmlFor="model-name">
                 <input
                   id="model-name"
                   value={settings.model}
                   onChange={(event) => updateSettings({ model: event.target.value })}
-                  placeholder="model adı"
+                  placeholder={settings.provider === "evren" ? PROVIDERS.evren.model : "model adı"}
                   className={cn(inputClass, "font-mono-ui text-[10.5px]")}
                   spellCheck={false}
                   autoComplete="off"
+                  list="mog-model-options"
                 />
+                <datalist id="mog-model-options">
+                  {models.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.label ?? model.id}
+                    </option>
+                  ))}
+                </datalist>
               </Field>
               <Field label="Anahtar" hint={provider.needsKey ? "gerekli" : "opsiyonel"} htmlFor="api-key">
                 <div className="relative">
@@ -255,7 +320,10 @@ export function SettingsTab() {
                     type={showKey ? "text" : "password"}
                     value={settings.apiKey}
                     onChange={(event) => updateSettings({ apiKey: event.target.value })}
-                    placeholder={provider.needsKey ? "sk-…" : "gerekmez"}
+                    onBlur={() => {
+                      if (settings.apiKey.trim()) void loadModels();
+                    }}
+                    placeholder={provider.needsKey ? (settings.provider === "evren" ? "evren_llm_…" : "sk-…") : "gerekmez"}
                     className={cn(inputClass, "pr-8 font-mono-ui text-[10.5px]")}
                     autoComplete="off"
                     spellCheck={false}
@@ -295,6 +363,51 @@ export function SettingsTab() {
               </p>
             ) : null}
 
+            <div className="rounded-lg border border-white/[0.055] bg-black/15 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-mono-ui text-[7.5px] uppercase tracking-[0.1em] text-zinc-500">
+                  API modelleri
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void loadModels()}
+                  disabled={modelsState === "loading" || providerStatus !== "online"}
+                  className="flex items-center gap-1 rounded border border-white/[0.08] px-1.5 py-1 font-mono-ui text-[6.5px] uppercase tracking-[0.06em] text-zinc-400 transition hover:text-white disabled:opacity-40"
+                >
+                  {modelsState === "loading" ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <RotateCcw className="h-2.5 w-2.5" />}
+                  {modelsState === "loading" ? "getiriliyor" : "yenile"}
+                </button>
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {models.slice(0, 12).map((model) => (
+                  <button
+                    key={model.id}
+                    type="button"
+                    onClick={() => updateSettings({ model: model.id })}
+                    className={cn(
+                      "max-w-full truncate rounded border px-1.5 py-0.5 font-mono-ui text-[7.5px] transition",
+                      settings.model === model.id
+                        ? "border-mog-500/35 bg-mog-500/[0.1] text-mog-200"
+                        : "border-white/[0.07] bg-white/[0.02] text-zinc-500 hover:text-zinc-200"
+                    )}
+                    title={model.id}
+                  >
+                    {model.id}
+                  </button>
+                ))}
+                {!models.length && modelsState !== "loading" ? (
+                  <span className="text-[8px] text-zinc-600">
+                    {modelsState === "error" ? "Modeller alınamadı; girilen model kullanılabilir." : "Anahtar girilince modeller getirilir."}
+                  </span>
+                ) : null}
+              </div>
+              {modelsMessage ? (
+                <p className={cn("mt-1 text-[7.5px] leading-relaxed", modelsState === "error" ? "text-amber-300/65" : "text-zinc-600")}>
+                  {modelsMessage.slice(0, 260)}
+                </p>
+              ) : null}
+            </div>
+
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <div className="flex items-center justify-between">
@@ -313,14 +426,16 @@ export function SettingsTab() {
                   aria-label="Model sıcaklığı"
                 />
               </div>
-              <Field label="Reasoning effort" hint="destekleniyorsa">
+              <Field label="Reasoning effort" hint={capabilities.reasoning ? "destekleniyor" : "otomatik ayıklanır"}>
                 <div className="relative">
                   <select
                     value={settings.reasoningEffort}
                     onChange={(event) =>
                       updateSettings({ reasoningEffort: event.target.value as ReasoningEffort })
                     }
-                    className={cn(inputClass, "appearance-none pr-7 py-1.5 font-mono-ui text-[10px]")}
+                    disabled={!capabilities.reasoning}
+                    title={capabilities.reasoning ? "Reasoning effort" : "Bu sağlayıcı/model reasoning_effort parametresini desteklemiyor; istekten otomatik çıkarılır."}
+                    className={cn(inputClass, "appearance-none pr-7 py-1.5 font-mono-ui text-[10px]", !capabilities.reasoning && "cursor-not-allowed opacity-55")}
                     aria-label="Reasoning effort"
                   >
                     <option value="none">none · kapalı</option>
@@ -332,6 +447,13 @@ export function SettingsTab() {
                 </div>
               </Field>
             </div>
+            {!capabilities.reasoning ? (
+              <p className="-mt-1 text-[7.5px] leading-relaxed text-zinc-600">
+                {settings.provider === "evren"
+                  ? "Evren AI reasoning_effort alanını desteklemiyor. MOG bu parametreyi istek gövdesine eklemez; 400 dönen desteklenmeyen alanlar otomatik ayıklanır."
+                  : "Seçili sağlayıcı/model için reasoning_effort gönderilmez. İstek sade Model, mesajlar ve stream alanlarıyla sınırlandırılır."}
+              </p>
+            ) : null}
 
             <div className="rounded-lg border border-white/[0.055] bg-black/15 p-2.5">
               <div className="flex items-center justify-between">
@@ -417,7 +539,7 @@ export function SettingsTab() {
               className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.085] bg-white/[0.035] py-2 text-[10px] font-medium text-zinc-300 transition hover:border-mog-500/30 hover:text-white disabled:opacity-60"
             >
               {test.status === "testing" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
-              {test.status === "testing" ? "Bağlantı doğrulanıyor…" : "Bağlantıyı gerçekten test et"}
+              {test.status === "testing" ? "Gerçek istek gönderiliyor…" : "Gerçek API isteğiyle doğrula"}
             </button>
             <p className="flex items-center gap-1.5 font-mono-ui text-[7px] uppercase tracking-[0.07em] text-zinc-600">
               <span
@@ -432,18 +554,54 @@ export function SettingsTab() {
                   ? "son test başarısız"
                   : "bu oturumda henüz test edilmedi"}
             </p>
-            {test.status === "success" ? (
-              <div className="flex items-start gap-1.5 rounded-lg border border-emerald-400/15 bg-emerald-400/[0.045] px-2.5 py-2">
-                <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-400" />
-                <p className="text-[9px] leading-relaxed text-emerald-200/75">
-                  {test.message} <span className="font-mono-ui text-emerald-300/50">· {test.latency} ms</span>
-                </p>
-              </div>
-            ) : null}
-            {test.status === "error" ? (
-              <div className="flex items-start gap-1.5 rounded-lg border border-mog-500/25 bg-mog-500/[0.045] px-2.5 py-2">
-                <AlertCircle className="mt-0.5 h-3 w-3 shrink-0 text-mog-400" />
-                <p className="text-[9px] leading-relaxed text-mog-200/75">{test.message}</p>
+            {test.status === "success" || test.status === "error" ? (
+              <div
+                className={cn(
+                  "rounded-lg border px-2.5 py-2",
+                  test.status === "success" ? "border-emerald-400/15 bg-emerald-400/[0.045]" : "border-mog-500/25 bg-mog-500/[0.045]"
+                )}
+              >
+                <div className="flex items-start gap-1.5">
+                  {test.status === "success" ? (
+                    <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-emerald-400" />
+                  ) : (
+                    <AlertCircle className="mt-0.5 h-3 w-3 shrink-0 text-mog-400" />
+                  )}
+                  <p className={cn("text-[9px] leading-relaxed", test.status === "success" ? "text-emerald-200/75" : "text-mog-200/75")}>
+                    {test.message}
+                    {test.status === "success" ? <span className="font-mono-ui text-emerald-300/50"> · {test.latency} ms</span> : null}
+                  </p>
+                </div>
+                {test.result.checks ? (
+                  <div className="mt-1.5 grid grid-cols-4 gap-1">
+                    {([
+                      ["kimlik", test.result.checks.auth],
+                      ["endpoint", test.result.checks.endpoint],
+                      ["modeller", test.result.checks.models],
+                      ["streaming", test.result.checks.streaming],
+                    ] as const).map(([label, value]) => (
+                      <span
+                        key={label}
+                        className={cn(
+                          "rounded border px-1 py-0.5 text-center font-mono-ui text-[6px] uppercase tracking-[0.04em]",
+                          value === "ok" || value === "unsupported"
+                            ? "border-emerald-400/15 bg-emerald-400/[0.05] text-emerald-300/70"
+                            : value === "fail"
+                              ? "border-mog-500/25 bg-mog-500/[0.06] text-mog-300/80"
+                              : "border-white/[0.06] text-zinc-500"
+                        )}
+                        title={`${label}: ${value}`}
+                      >
+                        {label} · {value === "unsupported" ? "yok" : value}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                {test.result.model ? (
+                  <p className="mt-1.5 font-mono-ui text-[6.5px] uppercase tracking-[0.05em] text-zinc-600">
+                    model · {test.result.model} · yol · {test.result.route ?? (bridge ? "yerel köprü" : "sunucu proxy")}
+                  </p>
+                ) : null}
               </div>
             ) : null}
 

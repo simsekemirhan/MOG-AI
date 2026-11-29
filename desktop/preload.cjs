@@ -50,6 +50,9 @@ contextBridge.exposeInMainWorld("mogAPI", {
   // neural speech: Edge TTS synthesized inside the Electron main process
   synthesizeSpeech: (text, voice, options) => invoke("mog:tts-synthesize", String(text), String(voice || ""), options && typeof options === "object" ? { rate: Number(options.rate) || 1, pitch: Number(options.pitch) || 0.92 } : { rate: 1, pitch: 0.92 }),
 
+  // Model discovery through the local/Electron bridge (no browser CORS)
+  listModels: (payload) => invoke("mog:ai-models", payload),
+
   // CORS-free OpenAI-compatible streaming through the main process
   streamChat: (payload, onEvent) => {
     const id = `ai_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;

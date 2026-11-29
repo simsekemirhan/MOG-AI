@@ -2,7 +2,9 @@
 
 MOG, Windows masaüstünün sağ tarafında çalışan; sesli/yazılı sohbet eden, gerçek internet kaynaklarıyla araştırma yapan, izin verdiği uygulamaları açan ve tercihlerini hatırlayan JARVIS tarzı bir kişisel asistandır.
 
-**Dağıtım/ses iyileştirmeleri (uygulama v3.0.0):** `MOG-AI-Setup.exe` sabit adı ve SHA-256 doğrulamalı otomatik GitHub Release; Render'da `MOG_GITHUB_REPO` ile gerçek indirme doğrulaması; gerçek mikrofon ve TTS spektrumuna bağlı enerji küresi; düşünme/dinleme/konuşma geçişleri; Chrome bağlamsal uyandırma ipuçları; Edge nöral seste hız/ton eşleme.
+**Evren AI bağlantı düzeltmesi:** Tek anahtar ile otomatik Base URL/model, gerçek `/models` keşfi, model seçici, `reasoning_effort` otomatik ayıklama, 4 kademeli istek sadeleştirme, 401/403/404/429/DNS için ayrıntılı Türkçe nedenler, Render AI proxy ve masaüstü köprü desteği, anahtar redaksiyonu.
+
+**Dağıtım/ses iyileştirmeleri (uygulama v3.0.0):** `MOG-AI-Setup.exe` sabit adı, doğrulanmış ve SHA-256 üretimli `.github/workflows/windows-build.yml` otomatik GitHub Release hattı; Render'da `RENDER_GIT_REPO_SLUG` otomatik algılama ve gerçek indirme doğrulaması; gerçek mikrofon ve TTS spektrumuna bağlı enerji küresi; düşünme/dinleme/konuşma geçişleri; Chrome bağlamsal uyandırma ipuçları; Edge nöral seste hız/ton eşleme.
 
 **3.0 yenilikleri:** Render üzerinde yayınlanabilir web dağıtımı ve gerçek Windows EXE indirme akışı; kurulumdan sonra arayüzün varsayılan tarayıcıda **yerel loopback servis** üzerinden açılması; açılıp kapanabilen sağ panel; anlık (interim) konuşma metni; geliştirilmiş Türkçe uyandırma/telaffuz normalizasyonu.
 
@@ -38,23 +40,43 @@ git remote add origin https://github.com/<KULLANICI>/<REPO>.git
 git push -u origin main
 ```
 
-### 2.2 Windows kurulumu (GitHub Actions)
+### 2.2 Windows EXE — GitHub Actions
 
-Actions → **Build Windows installer & Release** → *Run workflow*. İş akışı:
+Tek workflow dosyası: **`.github/workflows/windows-build.yml`** · Workflow adı: **Windows Build & Release**.
 
-1. `npm ci && npm run build` ile arayüzü derler.
-2. `desktop` bağımlılıklarını kurar ve **MOG-AI-Setup.exe** üretir (`desktop/electron-builder.yml`, NSIS x64, tek kullanıcı).
-3. Dosya boyutunu ve SHA-256 özetini doğrular.
-4. Artifact yükler ve `desktop/package.json` sürümüyle (`v3.0.0`) **GitHub Release** yayınlar.
+Çalıştırma:
 
-Etiketle otomatik sürüm:
+1. GitHub → **Actions** → **Windows Build & Release** → **Run workflow**.
+2. `version` alanını boş bırakırsan `desktop/package.json` sürümü kullanılır. İlk yayında `3.0.1` gibi yeni bir sürüm yazman önerilir; böylece workflow `v3.0.1` etiketini tested edilen commit üzerinde oluşturur.
+3. `publish` açıkken workflow şunları yapar:
+   - `npm ci && npm run build` ile tek dosyalık arayüzü üretir.
+   - `desktop` bağımlılıklarını kurar, Electron için native modülleri yeniden derler.
+   - Windows x64 **NSIS** kurulumunu `MOG-AI-Setup.exe` adıyla üretir (`desktop/electron-builder.yml`).
+   - PE `MZ` başlığını, dosya boyutunu, `app.asar` ve `renderer/index.html` varlığını doğrular.
+   - `SHA256SUMS.txt` üretir ve artifact olarak yükler (30 gün).
+   - Etiket yoksa tested edilen commit üzerinde oluşturur, GitHub Release’i yayınlar ve iki dosyayı `--clobber` ile yükler.
+   - Run Summary içine sürüm, SHA-256, indirme URL’si ve (override gerekiyorsa) `MOG_GITHUB_REPO` değerini yazar.
+4. Sürüm etiketiyle otomatik build:
 
 ```bash
-git tag v3.0.0
-git push origin v3.0.0
+git tag v3.0.1
+git push origin v3.0.1
 ```
 
-Release asset adı sabittir: `MOG-AI-Setup.exe`. `desktop/package.json` sürümünü artırıp yeni tag attığında yeni sürüm yayınlanır.
+Workflow sürümü etiketten alır. Aynı etiket farklı bir commit’e işaret ediyorsa workflow bilinçli olarak **durur**; aynı sürüm numarasını yeniden kullanma, sürümü artır.
+
+Ön koşullar:
+- GitHub → Settings → Actions → General → **Workflow permissions: Read and write**.
+- Repo sahibi olmalısın (Release oluşturma ve tag push izni gerekir).
+- İmzalama sertifikası yoksa EXE imzasız üretilir; SmartScreen “More info → Run anyway” gösterir.
+
+Release asset adı sabittir: **`MOG-AI-Setup.exe`**. Güncel indirme adresi:
+
+```text
+https://github.com/KULLANICI/REPO/releases/latest/download/MOG-AI-Setup.exe
+```
+
+`public/downloads/MOG-AI-Setup.exe` **zorunlu değildir**. Kanonik dosya GitHub Release’tedir. İstersen workflow artifact’ını bu klasöre koyarak Render’ın yerel dosyayı doğrudan sunmasını sağlayabilirsin; sunucu önce GitHub/CDN adresini doğrular, erişilemezse yerel dosyaya düşer.
 
 ### 2.3 Render
 
@@ -64,12 +86,15 @@ Release asset adı sabittir: `MOG-AI-Setup.exe`. `desktop/package.json` sürüm�
 4. Start Command: `node server/web-server.mjs`
 5. Health Check Path: `/healthz`
 6. Environment Variables:
-   - `MOG_GITHUB_REPO` = `KULLANICI/REPO` → indirme adresi `https://github.com/KULLANICI/REPO/releases/latest/download/MOG-AI-Setup.exe` olur. **Önerilen, tek değişken.**
-   - `MOG_EXE_URL` = alternatif doğrudan EXE URL'si (CDN). Tanımlıysa GitHub türetiminden önceliklidir.
-   - `MOG_RELEASES_URL` = opsiyonel sürümler sayfası. `MOG_GITHUB_REPO` varken otomatik türetilir.
+   - `MOG_GITHUB_REPO` = **opsiyonel override.** Render, aynı depodan deploy edildiğinde `RENDER_GIT_REPO_SLUG` sayesinde depoyu kendisi algılar; indirme adresi `https://github.com/OWNER/REPO/releases/latest/download/MOG-AI-Setup.exe` olur. Yalnızca farklı bir depo veya fork kullanıyorsan `owner/repo` biçiminde tanımla.
+   - `MOG_EXE_URL` = alternatif doğrudan EXE/CDN adresi (https). Tanımlıysa GitHub türetiminden önceliklidir.
+   - `MOG_RELEASES_URL` = opsiyonel sürümler sayfası; depo otomatik algılandığında o da otomatik türetilir.
+   - `MOG_ALLOW_LOCAL_AI` = `0` (üretimde local/mock sağlayıcı erişimini kapatır).
    - `PORT` Render tarafından verilir; elle tanımlamayın.
 
-`/download/windows` her zaman **önce dosyanın gerçekten erişilebilir olduğunu doğrular** (HEAD, gerekirse 1 baytlık Range). Dosya yoksa sahte indirme yerine açıklayıcı `503` döner. `/api/version` aynı durumu siteye taşır; indirme düğmesi ancak gerçek dosya varsa aktifleşir.
+İndirme davranışı: `/download/windows` önce GitHub Release/CDN dosyasını HTTPS ile **gerçekten doğrular**; sonra siteye 302 yönlendirme verir. Render’da depo otomatik algılanır; ilk başarılı workflow çalışmasından sonra indirme düğmesi etkinleşir (doğrulama önbelleği en fazla 60 saniye). Doğrulanamazsa depoda yerel installer varsa onu akıtır; hiçbiri yoksa sahte dosya üretmeden açıklayıcı `503` döner. `/download/windows/sha256` yalnızca yerel installer varsa SHA-256 sunar.
+
+**AI proxy kötüye kullanım koruması:** Yapay zekâ uçları yalnızca aynı origin’den gelen `Origin` başlıklı istekleri kabul eder (header’sız script çağrıları reddedilir). IP/örnek başına dakikada **30 istek**, eşzamanlı **4 akış**, **1,5 MB** gövde sınırı vardır; aşımda `429` + `Retry-After` ve Türkçe mesaj döner. `X-Forwarded-For` güvenilmez; taşıma katmanı IP’si kullanılır.
 
 ## 3. Windows kurulumu ve ilk çalıştırma
 
@@ -129,37 +154,22 @@ npm run dist:win
 | Airforce | `https://api.airforce/v1` | `gpt-oss-20b` | gerekli | Ücretsiz kota/hesap; yoğunlukta 429 |
 | Özel | Kendi uç noktanız | — | isteğe bağlı | OpenAI `/chat/completions` biçimi |
 
-### Evren AI (Cline uyumlu bağlantı)
+### Evren AI (otomatik yapılandırma)
 
-- Base URL ve Model ID alanları Cline'daki “OpenAI Compatible” yapılandırmasıyla aynı işlevi görür.
-- `Custom Headers`: isteğe eklenen `Ad: değer` başlıkları. `Authorization` API Key alanından üretilir; `Host`, `Cookie`, `Origin` gibi başlıklar güvenlik için kullanıcı tarafından değiştirilemez.
-- `Reasoning Effort`: `none / low / medium / high`. Destekleyen modellerde OpenAI uyumlu `reasoning_effort` alanı gönderilir; desteklemeyen uçlar bu alanı yok sayabilir.
-- İstekler `stream: true` ile gönderilir. Yanıt SSE (`text/event-stream`) olarak parça parça işlenir, ilk token gecikmesi ölçülür ve TTS'e cümle tamamlandıkça aktarılır.
-- Evren gateway'i tarayıcıdan CORS başlığı döndürmeyebilir. Bu durumda tarayıcı doğrudan bağlanamaz; **masaüstü uygulaması** isteği Electron ana sürecinden geçirerek CORS'u devre dışı bırakır (`mog:ai-stream`). Web önizlemede sağlayıcı hatası açıkça gösterilir.
-- Evren anahtarı ilk kullanımda `403 terms_not_accepted` döndürürse kullanım koşullarını `evren.ssyz.org.tr` hesabından **kendin** inceleyip kabul etmelisin. MOG bunu otomatik kabul etmez.
-- Gateway limitleri (28.11.2026): 15M token/gün, 2.5M token/5 dk, 32 eşzamanlı istek.
-
-### Ollama (ücretsiz, yerel)
-
-```bash
-ollama serve
-ollama pull llama3.2
-```
-
-Tarayıcıdan bağlanmak için Ollama'ya köken izni verin:
-
-```powershell
-# Windows PowerShell — geliştirme kökenleri
-setx OLLAMA_ORIGINS "http://localhost:5173,http://localhost:4173"
-```
-
-Paketlenmiş Electron uygulaması `file://` üzerinden yüklenir. Yerel Ollama'ya doğrudan tarayıcı isteği CORS tarafından engellenirse:
-
-```powershell
-setx OLLAMA_ORIGINS "*"
-```
-
-`*` izni yalnızca makinenizdeki güvenilir uygulamalar için kullanın; varsayılan olarak kapalıdır. Ollama ayardan sonra yeniden başlatılmalıdır. **Ollama + Electron kombinasyonu bu ortamda test edilmedi**; bağlantı testi düğmesi gerçek durumu gösterir.
+- **Tek adım:** Sağlayıcı olarak **Evren AI**’yı seç, yalnızca `evren_llm_…` API anahtarını gir. Base URL (`https://evren-llmapi.ssyz.org.tr/v1`) ve varsayılan model (`deepseek-v4.1-flash`) otomatik ve kilitlidir; elle değiştirilmesi gerekmez.
+- **OpenAI uyumlu istek:** `POST {base}/chat/completions` ve model keşfi için `GET {base}/models`. Kimlik doğrulama `Authorization: Bearer <anahtar>` başlığıyla yapılır; anahtar URL’ye, DOM’a veya loglara yazılmaz.
+- **Model listesi:** Anahtar girildikten sonra modeller gerçek API’den getirilir (Ayarlar → API Modelleri). Listeden seçim yapılabilir; liste alınamazsa girilen/varsayılan model kullanılır.
+- **Parametreler:** Evren AI `reasoning_effort` alanını desteklemez; MOG bu parametreyi **istek gövdesine hiç eklemez** ve alanı Ayarlar’da devre dışı gösterir. Sağlayıcı yine de 400/422 dönerse desteklenmeyen alanlar otomatik ayıklanır: tam gövde → `max_completion_tokens` → sade gövde → `stream:false`.
+- **Streaming:** `stream:true` ile SSE. İlk token süresi ölçülür; yanıt cümle sınırında seslendirilir.
+- **Bağlantı doğrulama:** “Gerçek API isteğiyle doğrula” gerçek `/models` ve `/chat/completions` çağrıları yapar; kimlik, endpoint, modeller ve streaming durumlarını ayrı ayrı gösterir. Sahte başarı üretilmez.
+- **Türkçe hata eşlemesi:**
+  - **401:** Anahtar eksik/geçersiz; `evren_llm_` öneki, kopyalama boşlukları ve süre kontrolü belirtilir.
+  - **403:** Model/uç nokta yetkisi yok. `terms_not_accepted` ise kullanım koşullarının hesapta kabul edilmesi gerektiği açıkça söylenir; MOG otomatik kabul etmez.
+  - **404:** Denenen tam endpoint ve model kimliği gösterilir; Evren için doğru Base URL hatırlatılır.
+  - **429:** Varsa `Retry-After` süresi, günlük/dakikalık token-istek limitleri açıklanır.
+  - **DNS / ağ / 5xx:** Proxy veya DNS’e ulaşılamadığı, 《HTTPS zorunluluğu》 ve SSRF reddi ayrı mesajlarla belirtilir.
+- **Render:** Tarayıcıdan Evren’e doğrudan istek CORS nedeniyle engellenir (gateway yanıtlarında `Access-Control-Allow-Origin` yok). Render sunucusu `POST /api/ai/stream` ve `/api/ai/models` ile aynı origin üzerinden şeffaf proxy sağlar. Anahtar yalnızca istek gövdesinde, bellekte taşınır; sunucuda saklanmaz/loglanmaz. Proxy yalnızca aynı origin’den çağrılabilir, SSRF/DNS rebinding korumaları ve https zorunluluğu vardır.
+- **Masaüstü:** Aynı istekler Electron ana sürecindeki güvenli köprüden (`mog:ai-models`, `mog:ai-stream`) geçer; anahtar `safeStorage`/DPAPI ile saklanır. Yerel servis `/api/ai/stream` ve `/api/ai/models` uçlarını aynı jeton korumasıyla sunar.
 
 ### Anahtar güvenliği
 
@@ -290,13 +300,22 @@ desktop/
 - ✅ Electron `main.cjs`, `preload.cjs`, `indexer.cjs`, `local-server.cjs`, `edge-tts.cjs`, `server/web-server.mjs` sözdizimi doğrulandı.
 - ✅ Loopback servis testleri: jeton yok → 401; farklı Origin → 401; `Sec-Fetch-Site: cross-site` jeton → 403; SSRF/credential URL → 400; AI SSE proxy → parça parça 200; statik UI → 200.
 - ✅ Render sunucusu testi: `/healthz` 200 (ağ beklemeden); `/api/version` doğru meta veri; geçerli asset `MOG_EXE_URL` → 302; eksik asset → 503; env yok → 503; `/api/unknown` → 404; `..` yolu → 403; `MOG_GITHUB_REPO` → `releases/latest/download/MOG-AI-Setup.exe` türetimi.
-- ✅ `npm ci && npm run build` temiz; `.github/workflows/build-windows.yml`, `render.yaml`, `desktop/electron-builder.yml` YAML olarak ayrıştırıldı; `.gitignore` node_modules/dist/release/.env/DB/log dosyalarını dışlıyor.
+- ✅ `npm ci && npm run build` temiz; `.github/workflows/windows-build.yml`, `render.yaml`, `desktop/electron-builder.yml` YAML olarak ayrıştırıldı; `.gitignore` node_modules/dist/release/.env/DB/log dosyalarını dışlıyor.
 - ✅ Yerel SSE: `X-MOG-Token` başlıklı `/api/events` bağlantısı; `index-status` olayı UI'de canlı sayıyı güncelledi; jeton URL'de taşınmıyor.
 - ✅ Yerel arayüz Playwright testi: `window.mogAPI.transport === "local-http"`, gerçek `/api/stats`, "Yerel servis · bağlı" göstergesi, panel daraltma/açma, indirme modalı masaüstü durumu, 390px'te taşma yok.
 - ✅ Dosya indeksi Node testi: `.ssh`, `.env`, `id_rsa`, `node_modules` dışlandı; klasör indekslendi; arama/taşıma/kök dışı ret/canlı izleme/persist doğrulandı.
 - ✅ Türkçe uyandırma normalizasyonu: `MOG`, `mok`, `möğ`, `mogaç`, `Moc ...` eşleşti; alakasız cümle eşleşmedi.
 - ⚠️ Windows Electron paketi ve kullanıcının gerçek mikrofonu bu Linux sandbox'ta çalıştırılamadı. Yerel servis Node üzerinde uçtan uca test edildi; Windows EXE için GitHub Actions workflow hazır. IPC AI proxy, Edge TTS, uygulama yolları, PowerShell ses betiği, SQLite ve safeStorage Windows'ta saha testi bekliyor.
 - ⚠️ Tarayıcıda Evren/Cline benzeri uçlar CORS engeline takılabilir; masaüstü köprüsü bunu çözer.
+- ✅ Workflow ile Windows-native EXE üretimi: `electron-builder --win nsis --x64`, PE/size/asar doğrulaması, `SHA256SUMS.txt`, artifact ve GitHub Release adımları tanımlı.
+- ✅ Render indirme ucu: `MOG_GITHUB_REPO`/`MOG_EXE_URL` veya `RENDER_GIT_REPO_SLUG` ile 302, yayın yokken/doğrulanamazken 503; sahte dosya yok. Yerel `public/downloads` fallback’i opsiyoneldir. YAML + actionlint temiz.
+- ✅ AI proxy origin/rate limit: header’sız istek reddi; aynı origin kabulü; 30 istekten sonra 31 → `429` ve `Retry-After`; mock SSE streaming.
+- ✅ Evren AI varsayılanları UI testi: Base URL kilitli `https://evren-llmapi.ssyz.org.tr/v1`, model `deepseek-v4.1-flash`, reasoning alanı devre dışı.
+- ✅ Mock OpenAI sağlayıcısıyla: gerçek `/models` listesi, SSE streaming, başarılı sohbet, TTS (cümle bazlı), 401/403/404/429 Türkçe mesajları, `reasoning_effort` gönderilmediği ve anahtarın DOM’da görünmediği doğrulandı.
+- ✅ Gerçek Evren AI uç noktasına sahte anahtarla istek: gerçek **401** alındı ve ekranda ayrıntılı “API anahtarı eksik veya geçersiz” mesajı gösterildi.
+- ✅ Render `/api/capabilities`, `/api/ai/models`, `/api/ai/stream` proxy testleri: model listesi, parça parça SSE, DNS/HTTPS/SSRF/cross-site reddi; masaüstü yerel servisinde aynı uçlar jeton korumasıyla çalıştı.
+- ✅ API anahtarı yanıt/log/DOM’da maskelendi (`Bearer [anahtar gizlendi]`).
 - ⚠️ 28.11.2026 itibarıyla anahtarsız ücretsiz bulut LLM uçları güvenilir değil (401/429). Hiçbir sağlayıcı “çalışıyor” gibi gösterilmez; bağlantı testi gerçek sonucu verir.
+- ⚠️ Gerçek Evren anahtarı bu ortamda bulunmadığı için başarılı canlı yanıt testi mock sağlayıcıyla yapıldı; kullanıcı kendi anahtarını girdiğinde test ekranı gerçek sonucu gösterecektir.
 - ⚠️ Paketlenmiş Electron'da tarayıcı konuşma tanıma kısıtlıdır (yukarıya bakın).
 - ⚠️ Edge Neural, Microsoft'un resmî olmayan Edge okuma uç noktasını kullanır; servis değişirse sistem sesine düşer.

@@ -1,0 +1,4 @@
+owner: mog-ai
+repo: mog-ai
+provider: github
+updaterCacheDirName: mog-ai-desktop-updater

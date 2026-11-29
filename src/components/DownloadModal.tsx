@@ -92,7 +92,10 @@ export function DownloadModal({ open, onClose }: { open: boolean; onClose: () =>
               <p className="text-[10.5px] font-medium text-zinc-300">Kurulum dosyası bu yayında bağlı değil</p>
               <p className="mt-1 text-[9.5px] leading-relaxed text-zinc-500">
                 Bu önizleme statik olarak sunuluyor ve gerçek bir EXE üretilmedi. Sahte/bozuk bir dosya indirmene izin vermiyorum.
-                Render'da <code className="rounded bg-white/[0.06] px-1">MOG_GITHUB_REPO</code> veya <code className="rounded bg-white/[0.06] px-1">MOG_EXE_URL</code> tanımlandığında bu düğme gerçek <code className="rounded bg-white/[0.06] px-1">{info?.file ?? "MOG-AI-Setup.exe"}</code> dosyasını indirir.
+                <strong className="font-medium text-zinc-400">Windows Build &amp; Release</strong> workflow'u çalıştığında ve GitHub Release
+                yayınlandığında bu düğme gerçek <code className="rounded bg-white/[0.06] px-1">{info?.file ?? "MOG-AI-Setup.exe"}</code> dosyasını indirir.
+                Render, depoyu <code className="rounded bg-white/[0.06] px-1">RENDER_GIT_REPO_SLUG</code> ile otomatik algılar;
+                farklı bir depo/CDN için <code className="rounded bg-white/[0.06] px-1">MOG_GITHUB_REPO</code> veya <code className="rounded bg-white/[0.06] px-1">MOG_EXE_URL</code> tanımlanabilir.
               </p>
               {releases ? (
                 <a href={releases} target="_blank" rel="noreferrer noopener" className="mt-2 inline-flex items-center gap-1 text-[9.5px] font-medium text-mog-300 underline decoration-mog-500/30 underline-offset-2">

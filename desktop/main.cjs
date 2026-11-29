@@ -980,6 +980,44 @@ function registerIpc() {
     return synthesizeEdgeSpeech(text, voice, undefined, options || {});
   });
 
+  ipcMain.handle("mog:ai-models", async (event, payload) => {
+    if (!trustedSender(event)) return { ok: false, models: [], message: "Yetkisiz çağrı reddedildi." };
+    let target;
+    try {
+      target = new URL(String(payload?.url || ""));
+      if (!["http:", "https:"].includes(target.protocol)) throw new Error("protocol");
+      if (target.protocol === "http:" && !/^(127\.0\.0\.1|localhost|\[::1\])$/.test(target.hostname)) throw new Error("insecure");
+    } catch {
+      return { ok: false, models: [], message: "Geçersiz model adresi." };
+    }
+    const headers = { "Content-Type": "application/json", Accept: "application/json" };
+    for (const [name, value] of Object.entries(payload?.headers || {})) {
+      if (typeof value === "string" && !/^(host|content-length|connection|cookie|origin|referer|sec-)/i.test(name)) headers[name] = value;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const response = await fetch(target, { method: "GET", headers, signal: controller.signal, redirect: "error" });
+      const detail = await response.text();
+      let ids = [];
+      try {
+        const data = JSON.parse(detail);
+        const list = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
+        for (const item of list) {
+          const id = typeof item === "string" ? item : item?.id;
+          if (typeof id === "string" && id) ids.push(id);
+        }
+      } catch {
+        /* non-JSON */
+      }
+      return { ok: response.ok, status: response.status, models: [...new Set(ids)].map((id) => ({ id })), message: response.ok ? undefined : detail.slice(0, 500) };
+    } catch {
+      return { ok: false, status: 502, models: [], message: "Model listesine ulaşılamadı." };
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   ipcMain.on("mog:ai-stream", (event, payload) => {
     if (!trustedSender(event)) return;
     const id = String(payload?.id || "").slice(0, 80);

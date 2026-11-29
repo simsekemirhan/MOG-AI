@@ -15,6 +15,8 @@ export interface ReleaseInfo {
 
 const INSTALLER_FILE = "MOG-AI-Setup.exe";
 
+// Only use a build-time URL when explicitly provided. The canonical installer
+// is published by GitHub Actions; do not invent a local /downloads path.
 const BAKED_EXE_URL = String(import.meta.env?.VITE_MOG_EXE_URL ?? "").trim();
 const BAKED_RELEASES_URL = String(import.meta.env?.VITE_MOG_RELEASES_URL ?? "").trim();
 
@@ -47,7 +49,7 @@ export async function getReleaseInfo(): Promise<ReleaseInfo> {
     releasesUrl: BAKED_RELEASES_URL || null,
     file: INSTALLER_FILE,
     notes: BAKED_EXE_URL
-      ? "Windows kurulum dosyası hazır."
+      ? "Windows kurulum dosyası yayın paketinde hazır."
       : "İndirme bağlantısı yayın ortamına tanımlanmamış.",
   };
 }
