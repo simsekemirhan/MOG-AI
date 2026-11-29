@@ -116,6 +116,20 @@ jobs:
           }
           exit 0
 
+      - name: Preflight — verify all required files
+        # Tek seferde TÜM eksikleri listeler. Windows ICO'su yoksa/bozuksa
+        # PNG logodan otomatik üretir; böylece her build başka bir dosya
+        # yüzünden durmaz. dist henüz üretilmediği için --allow-missing-dist.
+        run: |
+          node desktop/scripts/verify-packaging.cjs --allow-missing-dist
+          if ($LASTEXITCODE -ne 0) { throw "Paketleme ön kontrolü başarısız: eksik dosyalar yukarıda listelendi." }
+          $global:LASTEXITCODE = 0
+          if (!(Test-Path "desktop/assets/icon.ico")) { throw "ICO üretilemedi: desktop/assets/icon.ico" }
+          node desktop/scripts/make-icon.cjs --verify
+          if ($LASTEXITCODE -ne 0) { throw "ICO doğrulanamadı: desktop/assets/icon.ico" }
+          $global:LASTEXITCODE = 0
+          Write-Host "Ön kontrol tamam: kaynaklar, ikon ve yayıncı ayarları hazır."
+
       - name: Install and verify root dependencies
         run: |
           if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) { $PSNativeCommandUseErrorActionPreference = $false }
@@ -177,10 +191,9 @@ jobs:
           node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('desktop/package.json','utf8'));const url=typeof p.repository==='string'?p.repository:p.repository?.url||'';if(!/github\.com[\/:]simsekemirhan\/MOG-AI(\.git)?$/i.test(url))throw new Error('repository hatalı: '+url);const y=fs.readFileSync('desktop/electron-builder.yml','utf8');const required=[[/provider:\s*github/,'provider'],[/owner:\s*simsekemirhan/,'owner'],[/repo:\s*MOG-AI/,'repo'],[/channel:\s*latest/,'channel']];for(const [re,name] of required){if(!re.test(y))throw new Error('publish.'+name+' eksik')}console.log('yayıncı: github/simsekemirhan/MOG-AI · channel=latest');"
           if ($LASTEXITCODE -ne 0) { throw "Yayıncı yapılandırması doğrulanamadı: $LASTEXITCODE" }
 
-          # Icon ve yerel servis dosyaları paket için zorunlu.
-          foreach ($f in @("desktop/assets/icon.ico","desktop/main.cjs","desktop/preload.cjs","desktop/local-server.cjs","desktop/indexer.cjs","desktop/scripts/set-volume.ps1")) {
-            if (!(Test-Path $f)) { throw "Gerekli dosya eksik: $f" }
-          }
+          # Tüm dosya yollarını tek doğrulayıcıdan geçir (dist artık hazır).
+          node desktop/scripts/verify-packaging.cjs
+          if ($LASTEXITCODE -ne 0) { throw "Paketleme doğrulaması başarısız: eksikler yukarıda listelendi." }
           $global:LASTEXITCODE = 0
           Write-Host "Sürüm ve paketleme yapılandırması doğrulandı."
 
