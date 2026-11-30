@@ -20,7 +20,8 @@
     "verify:packaging": "node scripts/verify-packaging.cjs",
     "verify:installer": "node scripts/verify-installer.cjs",
     "smoke:local": "node scripts/smoke-local.cjs",
-    "test:service": "node scripts/test-local-service.cjs"
+    "test:service": "node scripts/test-local-service.cjs",
+    "test:file-ops": "node scripts/test-file-ops.cjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

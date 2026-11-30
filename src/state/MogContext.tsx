@@ -33,6 +33,7 @@ import {
   matchLocalIntent,
   providerState,
   saveJSON,
+  stripForSpeech,
   uid,
 } from "@/lib/mog";
 import { AIClientError, streamChatCompletion, synthesizeResearch } from "@/lib/ai";
@@ -121,6 +122,13 @@ interface MogContextValue {
   revealIndexed: (entry: LocalIndexEntry) => Promise<BridgeResult>;
   proposeIndexTrash: (entry: LocalIndexEntry) => void;
   proposeIndexMove: (entry: LocalIndexEntry, destination: string) => void;
+  proposeIndexCreateFolder: (name: string) => void;
+  proposeIndexWriteFile: (name: string, content: string) => void;
+  proposeIndexCopy: (entry: LocalIndexEntry, destination: string) => void;
+  proposeIndexRename: (entry: LocalIndexEntry, name: string) => void;
+  proposeInstallProgram: (spec: string) => void;
+  indexAllDrives: () => Promise<void>;
+  searchIndexDeep: (query: string, limit?: number) => Promise<IndexQueryResult>;
   toggleAutoLaunch: (enabled: boolean) => Promise<void>;
   setMicEnabled: (enabled: boolean) => Promise<void>;
 }
@@ -893,6 +901,63 @@ export function MogProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  /* Deep search: used when the metadata index has no answer yet. It walks the
+   * approved roots live (bounded) and caches what it finds. */
+  const searchIndexDeep = async (query: string, limit = 24): Promise<IndexQueryResult> => {
+    if (!window.mogAPI?.indexDeepSearch) {
+      return { ok: false, results: [], total: 0, message: "Derin arama yalnızca masaüstü uygulamasında çalışır." };
+    }
+    try {
+      const result = await window.mogAPI.indexDeepSearch(query, limit);
+      if (result.ok && result.results.length) {
+        const status = await window.mogAPI.indexStatus?.();
+        if (status) setIndexInfo(status);
+      }
+      return result;
+    } catch {
+      return { ok: false, results: [], total: 0, message: "Derin arama tamamlanamadı." };
+    }
+  };
+
+  /* "Bilgisayarımı tamamen tanı": all fixed drives are added as explicit roots
+   * after the user approves. System/credential folders remain excluded by the
+   * indexer itself; nothing is scanned silently. */
+  const indexAllDrives = async () => {
+    if (!window.mogAPI?.indexDrives) {
+      notify("Tüm diskleri tarama yalnızca masaüstü uygulamasında kullanılabilir.", "info");
+      return;
+    }
+    try {
+      const list = await window.mogAPI.indexDrives();
+      if (!list.ok || !list.drives.length) {
+        notify("Taranabilir disk bulunamadı.", "error");
+        return;
+      }
+      const paths = list.drives.map((drive) => drive.path);
+      setApproval({
+        title: "Tüm diskleri tara",
+        detail:
+          `Şu sürücüler indekse eklenecek: ${paths.join(", ")}\n\n` +
+          "Yalnızca dosya adı ve yolu indekslenir, dosya içerikleri okunmaz. Windows, Program Files, " +
+          "ProgramData, AppData ve kimlik/hassas klasörler otomatik olarak hariç tutulur. Tarama birkaç dakika sürebilir.",
+        risk: "medium",
+        confirmLabel: "Diskleri ekle ve tara",
+        run: async () => {
+          const merged = [...new Set([...(indexInfo?.roots ?? settings.indexRoots), ...paths])].slice(0, 24);
+          const configured = await configureIndex({ indexRoots: merged, indexMaxFiles: 60000 });
+          if (!configured) return { ok: false, message: "İndeks ayarları uygulanamadı." };
+          const scanned = await scanIndex();
+          return scanned
+            ? { ok: true, message: scanned.note ?? `${scanned.indexed} öğe indekslendi.` }
+            : { ok: false, message: "Tarama başlatılamadı." };
+        },
+      });
+    } catch {
+      notify("Disk listesi alınamadı.", "error");
+    }
+  };
+
+
   const openIndexed = async (entry: LocalIndexEntry): Promise<BridgeResult> => {
     if (!window.mogAPI?.indexOpen) {
       return { ok: false, message: "Dosya açma masaüstü uygulamasında etkin." };
@@ -959,6 +1024,143 @@ export function MogProvider({ children }: { children: ReactNode }) {
           return result;
         } catch {
           return { ok: false, message: "Dosya taşınamadı." };
+        }
+      },
+    });
+  };
+
+  const targetRoot = (): string => (indexInfo?.roots?.[0] || settings.indexRoots?.[0] || "").trim();
+
+  const afterIndexMutation = async () => {
+    const status = await window.mogAPI?.indexStatus?.();
+    if (status) setIndexInfo(status);
+  };
+
+  const proposeIndexCreateFolder = (name: string) => {
+    const clean = name.trim().slice(0, 120);
+    const parent = targetRoot();
+    if (!clean) return;
+    if (!parent) {
+      notify("Önce Dosyalar modülünden izin verilen bir klasör ekle.", "error");
+      return;
+    }
+    setApproval({
+      title: "Klasör oluştur",
+      detail: `${parent} içinde “${clean}” klasörü oluşturulacak. Bu işlem yalnızca onayınla uygulanır.`,
+      risk: "medium",
+      confirmLabel: "Klasörü oluştur",
+      run: async () => {
+        if (!window.mogAPI?.indexCreateFolder) return { ok: false, message: "Klasör oluşturma masaüstünde etkin." };
+        try {
+          const result = await window.mogAPI.indexCreateFolder(parent, clean);
+          if (result.ok) {
+            await afterIndexMutation();
+            setTab("files");
+          }
+          return result;
+        } catch {
+          return { ok: false, message: "Klasör oluşturulamadı." };
+        }
+      },
+    });
+  };
+
+  const proposeIndexWriteFile = (name: string, content: string) => {
+    const clean = name.trim().slice(0, 120);
+    const parent = targetRoot();
+    if (!clean) return;
+    if (!parent) {
+      notify("Önce Dosyalar modülünden izin verilen bir klasör ekle.", "error");
+      return;
+    }
+    setApproval({
+      title: "Dosya oluştur",
+      detail:
+        `${parent} içinde “${clean}” dosyası oluşturulacak.` +
+        (content ? `\n\nİçerik:\n${content.slice(0, 400)}` : "\n\nBoş bir metin dosyası oluşturulacak."),
+      risk: "medium",
+      confirmLabel: "Dosyayı oluştur",
+      run: async () => {
+        if (!window.mogAPI?.indexWriteFile) return { ok: false, message: "Dosya oluşturma masaüstünde etkin." };
+        try {
+          const result = await window.mogAPI.indexWriteFile(parent, clean, content.slice(0, 20000));
+          if (result.ok) {
+            await afterIndexMutation();
+            setTab("files");
+          }
+          return result;
+        } catch {
+          return { ok: false, message: "Dosya oluşturulamadı." };
+        }
+      },
+    });
+  };
+
+  const proposeIndexCopy = (entry: LocalIndexEntry, destination: string) => {
+    const clean = destination.trim();
+    if (!clean) {
+      notify("Hedef klasör yolunu gir.", "error");
+      return;
+    }
+    setApproval({
+      title: "Öğeyi kopyala",
+      detail: `${entry.name}\nKaynak: ${entry.path}\nHedef klasör: ${clean}\n\nKopyalama yalnızca izin verilen klasörlere yapılabilir.`,
+      risk: "medium",
+      confirmLabel: "Kopyala",
+      run: async () => {
+        if (!window.mogAPI?.indexCopy) return { ok: false, message: "Kopyalama masaüstünde etkin." };
+        try {
+          const result = await window.mogAPI.indexCopy(entry.path, clean);
+          if (result.ok) await afterIndexMutation();
+          return result;
+        } catch {
+          return { ok: false, message: "Öğe kopyalanamadı." };
+        }
+      },
+    });
+  };
+
+  const proposeIndexRename = (entry: LocalIndexEntry, name: string) => {
+    const clean = name.trim().slice(0, 120);
+    if (!clean) {
+      notify("Yeni adı gir.", "error");
+      return;
+    }
+    setApproval({
+      title: "Yeniden adlandır",
+      detail: `${entry.name}\n${entry.path}\n\nYeni ad: ${clean}`,
+      risk: "medium",
+      confirmLabel: "Yeniden adlandır",
+      run: async () => {
+        if (!window.mogAPI?.indexRename) return { ok: false, message: "Yeniden adlandırma masaüstünde etkin." };
+        try {
+          const result = await window.mogAPI.indexRename(entry.path, clean);
+          if (result.ok) await afterIndexMutation();
+          return result;
+        } catch {
+          return { ok: false, message: "Öğe yeniden adlandırılamadı." };
+        }
+      },
+    });
+  };
+
+  const proposeInstallProgram = (spec: string) => {
+    const clean = spec.trim().slice(0, 160);
+    if (!clean) return;
+    setApproval({
+      title: "Program kur",
+      detail:
+        `“${clean}” kurulacak.\n\nYerel bir kurulum dosyasıysa sihirbazı açılır. Aksi halde MOG, ` +
+        "winget ile sessiz kurulumu arka planda başlatır (paket lisanslarını ve kaynağını kabul ederek). " +
+        "İşlem yalnızca onayınla başlar.",
+      risk: "high",
+      confirmLabel: "Kurulumu başlat",
+      run: async () => {
+        if (!window.mogAPI?.indexInstall) return { ok: false, message: "Kurulum masaüstünde etkin." };
+        try {
+          return await window.mogAPI.indexInstall(clean);
+        } catch {
+          return { ok: false, message: "Kurulum başlatılamadı." };
         }
       },
     });
@@ -1046,6 +1248,15 @@ export function MogProvider({ children }: { children: ReactNode }) {
         aiUsed,
       };
       setResearch(result);
+      // Requirement: a completed research is remembered in a compact form so
+      // MOG can use it later without re-querying the network.
+      if (settings.memoryEnabled && sources.length) {
+        const summary = stripForSpeech(answer.replace(/[*_#>`[\]()]/g, " "), settings.language)
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 150);
+        if (summary) addMemory(`Araştırma · ${query}: ${summary}`.slice(0, 200), "fact");
+      }
       pushActivity(
         "Araştırma tamamlandı",
         `${sources.length} gerçek kaynak${aiUsed ? " · AI özeti" : " · çıkarımsal özet"}`,
@@ -1116,6 +1327,16 @@ export function MogProvider({ children }: { children: ReactNode }) {
       return message;
     };
 
+    const findOne = async (rawQuery: string, kindHint?: "file" | "folder" | null) => {
+      const result = await searchIndex(rawQuery, 10);
+      let matches = kindHint ? result.results.filter((item) => item.kind === kindHint) : result.results;
+      if (!matches.length) {
+        const deep = await searchIndexDeep(rawQuery, 10);
+        matches = kindHint ? deep.results.filter((item) => item.kind === kindHint) : deep.results;
+      }
+      return matches;
+    };
+
     if (local) {
       try {
         if (local.action?.kind === "open-app") {
@@ -1173,6 +1394,58 @@ export function MogProvider({ children }: { children: ReactNode }) {
             : `${local.reply}\n\nYerel indeks şu anda kullanılamıyor.`;
           appendAssistant(content, { error: !status });
           voice.speak(content);
+        } else if (local.action?.kind === "index-all-drives") {
+          appendAssistant(local.reply);
+          voice.speak(local.reply);
+          await indexAllDrives();
+        } else if (local.action?.kind === "file-mkdir") {
+          proposeIndexCreateFolder(local.action.name);
+          const content = `${local.reply}\n\nİşlem onayına sunuldu.`;
+          appendAssistant(content);
+          voice.speak(content);
+        } else if (local.action?.kind === "file-write") {
+          proposeIndexWriteFile(local.action.name, local.action.content);
+          const content = `${local.reply}\n\nİşlem onayına sunuldu.`;
+          appendAssistant(content);
+          voice.speak(content);
+        } else if (local.action?.kind === "file-install") {
+          proposeInstallProgram(local.action.spec);
+          const content = `${local.reply}\n\nİşlem onayına sunuldu.`;
+          appendAssistant(content);
+          voice.speak(content);
+        } else if (
+          local.action?.kind === "file-copy" ||
+          local.action?.kind === "file-rename" ||
+          local.action?.kind === "file-trash"
+        ) {
+          const action = local.action;
+          const matches = await findOne(action.query);
+          if (!matches.length) {
+            const content = `**${action.query}** için izin verilen klasörlerde eşleşen bir öğe bulamadım. Dosyalar modülünden indeksi yenileyebilirsin.`;
+            appendAssistant(content, { action: "dosya" });
+            voice.speak(`${action.query} için eşleşen öğe bulamadım.`);
+          } else if (matches.length > 1) {
+            const exact = matches.find(
+              (item) => item.name.toLocaleLowerCase("tr-TR") === action.query.toLocaleLowerCase("tr-TR")
+            );
+            const pick = exact ?? matches[0];
+            const list = matches
+              .slice(0, 5)
+              .map((item, index) => `${index + 1}. **${item.name}** — \`${item.path}\``)
+              .join("\n");
+            const content = `**${action.query}** için ${matches.length} eşleşme var. En olası: **${pick.name}**\n\n${list}\n\nDaha kesin bir ad söyle veya Dosyalar modülünden seç.`;
+            setTab("files");
+            appendAssistant(content, { action: "dosya" });
+            voice.speak(`${action.query} için ${matches.length} eşleşme var. Dosyalar modülünde listeledim.`);
+          } else {
+            const target = matches[0];
+            if (action.kind === "file-copy") proposeIndexCopy(target, action.destination);
+            else if (action.kind === "file-rename") proposeIndexRename(target, action.name);
+            else proposeIndexTrash(target);
+            const content = `**${target.name}** için işlem onayına sunuldu.\n\n\`${target.path}\``;
+            appendAssistant(content, { action: "dosya" });
+            voice.speak(`${target.name} için işlem onayına sunuldu.`);
+          }
         } else if (local.action?.kind === "file-open" || local.action?.kind === "file-search") {
           const isOpen = local.action.kind === "file-open";
           const rawQuery = local.action.query;
@@ -1183,7 +1456,13 @@ export function MogProvider({ children }: { children: ReactNode }) {
               : null;
           const query = rawQuery.replace(/^(folder|app|file):/, "").trim();
           const result = await searchIndex(rawQuery, 10);
-          const matches = kindHint ? result.results.filter((item) => item.kind === kindHint) : result.results;
+          let matches = kindHint ? result.results.filter((item) => item.kind === kindHint) : result.results;
+          // Nothing in the cached metadata index? Walk the approved roots live.
+          if (result.ok && !matches.length) {
+            const deep = await searchIndexDeep(query, 10);
+            const deepMatches = kindHint ? deep.results.filter((item) => item.kind === kindHint) : deep.results;
+            if (deepMatches.length) matches = deepMatches;
+          }
           if (!result.ok) {
             const content = `Yerel dosya indeksi kullanılamıyor.\n\n${result.message ?? "Masaüstü uygulamasındaki Dosyalar modülünden tarama başlatabilirsin."}`;
             appendAssistant(content, { error: true, action: "dosya" });
@@ -1432,6 +1711,13 @@ export function MogProvider({ children }: { children: ReactNode }) {
         revealIndexed,
         proposeIndexTrash,
         proposeIndexMove,
+        proposeIndexCreateFolder,
+        proposeIndexWriteFile,
+        proposeIndexCopy,
+        proposeIndexRename,
+        proposeInstallProgram,
+        indexAllDrives,
+        searchIndexDeep,
         toggleAutoLaunch,
         setMicEnabled,
       }}

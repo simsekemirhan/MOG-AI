@@ -403,6 +403,13 @@ function startLocalServer(options = {}) {
       if (p === "/api/index/open" || p === "/api/index/reveal") return json(res, 200, await indexer.open(String(b.path || ""), p.endsWith("reveal")));
       if (p === "/api/index/trash") return json(res, 200, await indexer.trash(String(b.path || "")));
       if (p === "/api/index/move") return json(res, 200, await indexer.move(String(b.source || ""), String(b.destination || "")));
+      if (p === "/api/index/deep-search") return json(res, 200, await indexer.deepSearch(url.searchParams.get("q") || "", Number(url.searchParams.get("limit")) || 24));
+      if (p === "/api/index/drives") return json(res, 200, { ok: true, drives: indexer.drives() });
+      if (p === "/api/index/create-folder") return json(res, 200, await indexer.createFolder(String(b.parent || ""), String(b.name || "")));
+      if (p === "/api/index/write-file") return json(res, 200, await indexer.writeTextFile(String(b.parent || ""), String(b.name || ""), String(b.content || "")));
+      if (p === "/api/index/copy") return json(res, 200, await indexer.copy(String(b.source || ""), String(b.destination || "")));
+      if (p === "/api/index/rename") return json(res, 200, await indexer.rename(String(b.path || ""), String(b.name || "")));
+      if (p === "/api/index/install") return json(res, 200, await indexer.install(String(b.spec || "")));
       if (p === "/api/index/pick-roots") { if (!dialog) return json(res, 200, { ok: false, paths: [], message: "Klasör seçici masaüstünde açılır." }); try { const r = await dialog.showOpenDialog({ title: "MOG'un indeksleyebileceği klasörler", properties: ["openDirectory", "multiSelections"], buttonLabel: "Bu klasörlere izin ver" }); return json(res, 200, { ok: true, paths: r.canceled ? [] : r.filePaths }); } catch { return json(res, 200, { ok: false, paths: [], message: "Seçici açılamadı." }); } }
       if (p === "/api/autostart") {
         const supported = Boolean(exp) && ["win32", "darwin"].includes(process.platform);

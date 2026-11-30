@@ -2,7 +2,9 @@
  *
  * Guarantees:
  *  - metadata only: name, path, kind, extension. File contents are NEVER read.
- *  - only user-approved roots are scanned; disks are not scanned wholesale.
+ *  - only user-approved roots are scanned. The user can explicitly add whole
+ *    drives from the UI or with "tüm diskleri tara"; system folders, credentials
+ *    and hidden folders stay excluded even then.
  *  - sensitive names, credential stores, system folders and hidden folders are excluded.
  *  - no network access. The index never leaves the machine.
  *  - destructive operations are performed by the main process only after renderer approval.
@@ -12,8 +14,12 @@ const fsp = fs.promises;
 const path = require("node:path");
 const os = require("node:os");
 
-const MAX_SCAN_MS = 90_000;
+const MAX_SCAN_MS = 120_000;
 const MAX_DEPTH = 16;
+const MAX_DEEP_MS = 6_000;
+const MAX_DEEP_ITEMS = 9_000;
+const MAX_TEXT_BYTES = 40_000;
+const MAX_CONTENT_CHARS = 20_000;
 
 const DEFAULT_EXCLUSIONS = [
   "windows",
@@ -104,6 +110,40 @@ function defaultRoots() {
       return false;
     }
   });
+}
+
+/* Drives the user can explicitly grant to the index. Never auto-scanned:
+ * "tüm diskleri tara" adds them as roots after an explicit confirmation. */
+function availableDrives() {
+  if (process.platform !== "win32") {
+    return ["/"].filter((root) => {
+      try {
+        return fs.statSync(root).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+  }
+  const drives = [];
+  // C: … Z: — A:/B: are skipped so Windows never probes legacy floppy drives.
+  for (let code = 67; code <= 90; code += 1) {
+    const root = `${String.fromCharCode(code)}:\\`;
+    try {
+      if (fs.existsSync(root) && fs.statSync(root).isDirectory()) drives.push(root);
+    } catch {
+      /* drive unreadable (locked/removable) */
+    }
+  }
+  return drives;
+}
+
+/* A single path segment only: no separators, no traversal, no reserved names. */
+function safeChildName(raw) {
+  const name = String(raw || "").trim().replace(/[\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim();
+  if (!name || name === "." || name === ".." || name.length > 120) return null;
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(name)) return null;
+  if (name.startsWith(".")) return null;
+  return name;
 }
 
 function startMenuRoots() {
@@ -1005,6 +1045,74 @@ class LocalIndexer {
     };
   }
 
+  /* Bounded live search for when the metadata index is empty or stale. It only
+   * walks approved roots, skips excluded/sensitive entries and stops after a
+   * fixed budget, so it can never freeze the desktop service. */
+  async deepSearch(rawQuery, rawLimit = 24) {
+    const query = normalizeForMatch(rawQuery);
+    if (!query) return { ok: true, results: [], total: 0, deep: true };
+    const tokens = query.split(" ").filter(Boolean);
+    const limit = Math.min(60, Math.max(1, Number(rawLimit) || 24));
+    const started = Date.now();
+    const found = [];
+    let examined = 0;
+    for (const root of this.roots) {
+      if (Date.now() - started > MAX_DEEP_MS || examined >= MAX_DEEP_ITEMS) break;
+      const stack = [{ dir: root, depth: 0 }];
+      while (stack.length) {
+        if (Date.now() - started > MAX_DEEP_MS || examined >= MAX_DEEP_ITEMS) break;
+        const { dir, depth } = stack.pop();
+        let handle;
+        try {
+          handle = await fsp.opendir(dir);
+        } catch {
+          continue;
+        }
+        try {
+          for await (const dirent of handle) {
+            if (Date.now() - started > MAX_DEEP_MS || examined >= MAX_DEEP_ITEMS) break;
+            examined += 1;
+            if (dirent.isSymbolicLink()) continue;
+            const isDir = dirent.isDirectory();
+            if (!isDir && !dirent.isFile()) continue;
+            const abs = path.join(dir, dirent.name);
+            if (this.isExcluded(abs, dirent.name, isDir)) continue;
+            const entry = isDir
+              ? this.makeEntry("folder", dirent.name, abs)
+              : this.makeEntry("file", dirent.name, abs, path.extname(dirent.name).replace(/^\./, ""));
+            const nameNorm = normalizeForMatch(dirent.name);
+            const pathNorm = normalizeForMatch(abs);
+            const hit =
+              tokens.every((token) => nameNorm.includes(token)) ||
+              tokens.every((token) => pathNorm.includes(token));
+            if (hit) found.push(entry);
+            if (isDir && depth < 10) stack.push({ dir: abs, depth: depth + 1 });
+          }
+        } catch {
+          /* unreadable folder */
+        } finally {
+          try {
+            await handle.close();
+          } catch {
+            /* already closed */
+          }
+        }
+      }
+    }
+    for (const entry of found.slice(0, 400)) this.upsert(entry);
+    if (found.length) this.schedulePersist();
+    return { ok: true, results: found.slice(0, limit), total: found.length, deep: true, examined };
+  }
+
+  /* Drive list for the "tüm diskleri tara" confirmation. */
+  drives() {
+    const roots = this.roots.map((root) => path.normalize(root));
+    return availableDrives().map((root) => ({
+      path: root,
+      indexed: roots.includes(path.normalize(root)),
+    }));
+  }
+
   async open(target, reveal = false) {
     const safe = this.assertSafeTarget(target);
     if (!safe.ok) return safe;
@@ -1072,6 +1180,134 @@ class LocalIndexer {
       return { ok: false, message };
     }
   }
+
+  /* ---- file creation / copy / rename -------------------------------------
+   * All mutations are restricted to approved roots and single path segments.
+   * The renderer always asks the user for approval before calling these. */
+  async createFolder(parentDir, rawName) {
+    const parent = this.assertSafeTarget(parentDir || this.roots[0] || "");
+    if (!parent.ok) return parent;
+    const name = safeChildName(rawName);
+    if (!name) return { ok: false, message: "Klasör adı geçersiz." };
+    const target = path.join(parent.path, name);
+    try {
+      const stat = await fsp.stat(parent.path);
+      if (!stat.isDirectory()) return { ok: false, message: "Üst yol bir klasör değil." };
+      if (fs.existsSync(target)) return { ok: false, message: "Bu adda bir klasör/dosya zaten var." };
+      await fsp.mkdir(target, { recursive: false });
+      await this.refreshPath(target);
+      this.schedulePersist();
+      return { ok: true, message: `${name} klasörü oluşturuldu.`, path: target };
+    } catch {
+      return { ok: false, message: "Klasör oluşturulamadı. Yetkiyi kontrol et." };
+    }
+  }
+
+  async writeTextFile(parentDir, rawName, rawContent) {
+    const parent = this.assertSafeTarget(parentDir || this.roots[0] || "");
+    if (!parent.ok) return parent;
+    let name = safeChildName(rawName);
+    if (!name) return { ok: false, message: "Dosya adı geçersiz." };
+    if (!/\.[a-z0-9]{1,8}$/i.test(name)) name = `${name}.txt`;
+    const content = String(rawContent ?? "").slice(0, MAX_CONTENT_CHARS);
+    if (Buffer.byteLength(content, "utf8") > MAX_TEXT_BYTES) {
+      return { ok: false, message: "İçerik çok büyük; en fazla 40 KB yazılabilir." };
+    }
+    const target = path.join(parent.path, name);
+    try {
+      const stat = await fsp.stat(parent.path);
+      if (!stat.isDirectory()) return { ok: false, message: "Üst yol bir klasör değil." };
+      await fsp.writeFile(target, content, "utf8");
+      await this.refreshPath(target);
+      this.schedulePersist();
+      return { ok: true, message: `${name} dosyası kaydedildi.`, path: target };
+    } catch {
+      return { ok: false, message: "Dosya yazılamadı. Yetkiyi kontrol et." };
+    }
+  }
+
+  async copy(source, destinationDir) {
+    const safeSource = this.assertSafeTarget(source);
+    if (!safeSource.ok) return safeSource;
+    const safeDest = this.assertSafeTarget(destinationDir);
+    if (!safeDest.ok) return safeDest;
+    try {
+      const destStat = await fsp.stat(safeDest.path);
+      if (!destStat.isDirectory()) return { ok: false, message: "Hedef bir klasör değil." };
+      const newPath = path.join(safeDest.path, path.basename(safeSource.path));
+      if (path.normalize(newPath) === path.normalize(safeSource.path)) {
+        return { ok: false, message: "Kaynak ve hedef aynı." };
+      }
+      if (fs.existsSync(newPath)) return { ok: false, message: "Hedefte aynı adlı bir öğe var." };
+      await fsp.cp(safeSource.path, newPath, { recursive: true, errorOnExist: true, force: false });
+      await this.refreshPath(newPath);
+      this.schedulePersist();
+      return { ok: true, message: `${path.basename(newPath)} kopyalandı: ${safeDest.path}`, path: newPath };
+    } catch {
+      return { ok: false, message: "Öğe kopyalanamadı." };
+    }
+  }
+
+  async rename(target, rawName) {
+    const safe = this.assertSafeTarget(target);
+    if (!safe.ok) return safe;
+    const name = safeChildName(rawName);
+    if (!name) return { ok: false, message: "Yeni ad geçersiz." };
+    const newPath = path.join(path.dirname(safe.path), name);
+    if (path.normalize(newPath) === path.normalize(safe.path)) {
+      return { ok: true, message: "Ad değişmedi." };
+    }
+    if (fs.existsSync(newPath)) return { ok: false, message: "Bu adda bir öğe zaten var." };
+    try {
+      await fsp.rename(safe.path, newPath);
+      this.removePath(safe.path);
+      await this.refreshPath(newPath);
+      this.schedulePersist();
+      return { ok: true, message: `${path.basename(safe.path)} → ${name}`, path: newPath };
+    } catch {
+      return { ok: false, message: "Öğe yeniden adlandırılamadı." };
+    }
+  }
+
+  /* Install a program. Two paths only:
+   *  1) a local .exe/.msi/.msix inside the approved roots → opened (installer UI)
+   *  2) a plain package name → winget --name <package> (no shell, fixed flags)
+   * No free-form command can be injected: the name is validated and passed as
+   * a single argv entry to winget. */
+  async install(rawSpec) {
+    const spec = String(rawSpec || "").trim().replace(/\s+/g, " ");
+    if (!spec || spec.length > 160) return { ok: false, message: "Kurulacak program adı boş." };
+    if (spec.startsWith("-") || /["'`;|&<>]/.test(spec)) {
+      return { ok: false, message: "Geçersiz program adı." };
+    }
+    const looksLikePath = /^[a-zA-Z]:[\\/]/.test(spec) || spec.startsWith("\\\\");
+    if (looksLikePath) {
+      const safe = this.assertSafeTarget(spec);
+      if (!safe.ok) return safe;
+      if (!/\.(exe|msi|msix|appx)$/i.test(safe.path)) {
+        return { ok: false, message: "Yalnızca .exe, .msi, .msix veya .appx kurulum dosyaları açılabilir." };
+      }
+      try {
+        const error = await shellOpen(safe.path);
+        if (error) return { ok: false, message: `Kurulum açılamadı: ${error}` };
+        return { ok: true, message: `${path.basename(safe.path)} kurulum sihirbazı açıldı.` };
+      } catch {
+        return { ok: false, message: "Kurulum dosyası açılamadı." };
+      }
+    }
+    if (!/^[\p{L}\p{N}][\p{L}\p{N} ._+()\-]{1,80}$/u.test(spec)) {
+      return { ok: false, message: "Program adı yalnızca harf, rakam, boşluk ve temel işaretler içerebilir." };
+    }
+    try {
+      const result = await installPackage(spec);
+      if (!result || typeof result !== "object") {
+        return { ok: false, message: "Kurulum köprüsü yanıt vermedi." };
+      }
+      return result;
+    } catch {
+      return { ok: false, message: "Kurulum başlatılamadı. winget'in kurulu olduğunu kontrol et." };
+    }
+  }
 }
 
 /* Injected platform helpers keep indexer.cjs testable outside Electron. */
@@ -1081,18 +1317,25 @@ let shellTrash = async () => undefined;
 let shellExternal = async () => {
   throw new Error("Masaüstü köprüsü yapılandırılmadı.");
 };
+let installPackage = async () => ({
+  ok: false,
+  message: "Program kurma yalnızca MOG masaüstü uygulamasında kullanılabilir.",
+});
 
 function setPlatformHelpers(helpers) {
   if (helpers?.openPath) shellOpen = helpers.openPath;
   if (helpers?.showItemInFolder) shellReveal = helpers.showItemInFolder;
   if (helpers?.trashItem) shellTrash = helpers.trashItem;
   if (helpers?.openExternal) shellExternal = helpers.openExternal;
+  if (helpers?.installPackage) installPackage = helpers.installPackage;
 }
 
 module.exports = {
   LocalIndexer,
   setPlatformHelpers,
   defaultRoots,
+  availableDrives,
+  safeChildName,
   DEFAULT_EXCLUSIONS,
   isSensitiveName,
   steamGames,

@@ -293,6 +293,22 @@ function createHttpBridge(base: string, token: string): MogBridge {
     indexTrash: (targetPath) => post<BridgeResult>("/api/index/trash", { path: targetPath }),
     indexMove: (sourcePath, destinationDir) =>
       post<BridgeResult>("/api/index/move", { source: sourcePath, destination: destinationDir }),
+    indexDeepSearch: (query, limit) =>
+      call<IndexQueryResult & { deep?: boolean; examined?: number }>(
+        `/api/index/deep-search?q=${encodeURIComponent(query)}&limit=${Number(limit) || 24}`,
+        undefined,
+        20_000
+      ),
+    indexDrives: () => call<{ ok: boolean; drives: Array<{ path: string; indexed: boolean }> }>("/api/index/drives"),
+    indexCreateFolder: (parentDir, name) =>
+      post<BridgeResult & { path?: string }>("/api/index/create-folder", { parent: parentDir, name }),
+    indexWriteFile: (parentDir, name, content) =>
+      post<BridgeResult & { path?: string }>("/api/index/write-file", { parent: parentDir, name, content }),
+    indexCopy: (sourcePath, destinationDir) =>
+      post<BridgeResult & { path?: string }>("/api/index/copy", { source: sourcePath, destination: destinationDir }),
+    indexRename: (targetPath, name) =>
+      post<BridgeResult & { path?: string }>("/api/index/rename", { path: targetPath, name }),
+    indexInstall: (spec) => post<BridgeResult>("/api/index/install", { spec }, 30_000),
     indexPickRoots: () => post<{ ok: boolean; paths: string[]; message?: string }>("/api/index/pick-roots", {}, 120_000),
 
     getAutoStart: () => call<{ ok: boolean; enabled: boolean; supported: boolean; message?: string }>("/api/autostart"),

@@ -2,6 +2,15 @@
 
 MOG, Windows masaüstünde **bağımsız Electron uygulaması** olarak çalışan; sesli/yazılı sohbet eden, konuşurken yüzü ve ağzı sesle senkronize hareket eden, gerçek internet kaynaklarıyla araştırma yapan, bilgisayarındaki uygulamaları ve izin verdiğin dosyaları tanıyan JARVIS tarzı bir kişisel asistandır.
 
+**v3.4 yenilikleri (bu sürüm):**
+- **Araştırma artık hafızaya işlenir:** Tamamlanan her araştırma kısa bir özet olarak (`Araştırma · <konu>: …`) hafızaya kaydedilir ve sonraki konuşmalarda bağlam olarak kullanılır. Hafıza kapatılırsa kayıt yapılmaz. Araştırma sekmesinde bunun bilgisi gösterilir.
+- **Bilgisayarı tamamen tanıma:** Dosyalar modülündeki **“Tüm diskleri ekle ve tara”** düğmesi veya **“tüm diskleri tara / bilgisayarımı tamamen tara”** komutu, sabit sürücüleri onayınla indekse ekler (60.000 öğeye kadar). Windows, Program Files, ProgramData, AppData, kimlik ve hassas dosyalar yine otomatik hariçtir.
+- **Her dosyayı bulma:** Önbellek indeksinde sonuç yoksa MOG izinli köklerde **sınırlı canlı derin arama** yapar (6 sn / 9.000 öğe bütçesi) ve bulduklarını indekse ekler. Sohbette ve Dosyalar modülünde otomatik devreye girer.
+- **Dosya işlemleri:** Klasör oluştur, metin dosyası/not oluştur, kopyala, yeniden adlandır, geri dönüşüm kutusuna taşı. Tümü yalnızca izin verilen köklerde ve **onay penceresinden sonra** çalışır; adlar tek yol parçası olarak doğrulanır (`..`, ayırıcı, ayrılmış adlar reddedilir).
+- **Program kurma:** Yerel `.exe/.msi/.msix/.appx` kurulum dosyası izinli klasördeyse sihirbaz açılır; aksi halde `winget install --name <paket>` **kabuksuz, sabit argümanlarla** ve onayla arka planda başlatılır. `winget` yoksa açık hata verilir.
+- **Sesli + yazılı komut:** Aynı niyet motoru hem klavye hem mikrofon girdisini işler: “yedekler klasörü oluştur”, “not oluştur plan: yarın toplantı var”, “rapor.pdf dosyasını D:\yedek klasörüne kopyala”, “rapor.pdf dosyasının adını rapor-2026 yap”, “eski.pdf dosyasını sil”, “Notepad++ kur”, “tüm diskleri tara”, “kuantum bilgisayarları araştır”.
+- **Doğrulama:** `npm --prefix desktop run test:file-ops` → 10/10; `npm --prefix desktop run test:service` → 22/22 (**SERVICE OK**).
+
 **v3.3 yenilikleri (bu sürüm):**
 - **Mikrofon düzeltmesi (kök neden):** Ses izni artık **her zaman** ana pencere için de tanımlı (`allowAudioPermissions` → `session.defaultSession`); yalnızca MOG'un kendi kaynaklarına ses izni verilir, kamera reddedilir. Eskiden izin yalnızca arka plan ses penceresi açıldığında kuruluyordu.
 - **Paketlenmiş EXE'de konuşma tanıma:** Resmî Electron dağıtımında Google Web Speech anahtarı yoktur, bu yüzden mikrofon düğmesi sessizce kilitlenebiliyordu. Yeni **Whisper uyumlu STT köprüsü** (`desktop/stt.cjs`, onaylı OpenAI uyumlu `/audio/transcriptions`) ile sesli sohbet EXE'de de çalışır. Motor seçimi: Otomatik / Web Speech / Whisper API.

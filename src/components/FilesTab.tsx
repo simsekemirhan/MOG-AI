@@ -3,6 +3,7 @@ import {
   AppWindow,
   ArrowUpRight,
   CheckCircle2,
+  Copy,
   Eye,
   File,
   FileAudio,
@@ -16,6 +17,7 @@ import {
   Loader2,
   Lock,
   MoveRight,
+  Pencil,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -62,6 +64,11 @@ export function FilesTab() {
     revealIndexed,
     proposeIndexTrash,
     proposeIndexMove,
+    proposeIndexCreateFolder,
+    proposeIndexCopy,
+    proposeIndexRename,
+    indexAllDrives,
+    searchIndexDeep,
     notify,
     setTab,
   } = useMog();
@@ -72,6 +79,8 @@ export function FilesTab() {
   const [searchError, setSearchError] = useState("");
   const [selected, setSelected] = useState<LocalIndexEntry | null>(null);
   const [destination, setDestination] = useState("");
+  const [newName, setNewName] = useState("");
+  const [newFolder, setNewFolder] = useState("");
   const [exclusion, setExclusion] = useState("");
   const [exclusions, setExclusions] = useState<string[]>(settings.indexExclusions);
   const debounceRef = useRef<number | null>(null);
@@ -92,12 +101,23 @@ export function FilesTab() {
       setSearching(true);
       setSearchError("");
       const response = await searchIndex(clean, 40);
-      setResults(response.results);
-      setTotal(response.total ?? response.results.length);
+      let nextResults = response.results;
+      let nextTotal = response.total ?? response.results.length;
+      // Index has no cached match yet: search the approved roots live so MOG
+      // can still find a file the user just created or copied.
+      if (response.ok && !nextResults.length) {
+        const deep = await searchIndexDeep(clean, 40);
+        if (deep.results.length) {
+          nextResults = deep.results;
+          nextTotal = deep.total ?? deep.results.length;
+        }
+      }
+      setResults(nextResults);
+      setTotal(nextTotal);
       if (!response.ok) setSearchError(response.message ?? "Yerel indeks kullanılamıyor.");
       setSearching(false);
     },
-    [searchIndex]
+    [searchIndex, searchIndexDeep]
   );
 
   useEffect(() => {
@@ -226,6 +246,14 @@ export function FilesTab() {
             >
               <FolderPlus className="h-2.5 w-2.5" /> klasör
             </button>
+            <button
+              onClick={() => void indexAllDrives()}
+              disabled={!bridge}
+              className="flex h-6 items-center gap-1 rounded border border-white/[0.07] px-1.5 font-mono-ui text-[7px] uppercase tracking-[0.06em] text-zinc-400 transition hover:border-mog-500/30 hover:text-white disabled:opacity-40"
+              title="Tüm sürücüleri indekse ekle ve tara"
+            >
+              <HardDrive className="h-2.5 w-2.5" /> tüm diskler
+            </button>
             {scanning ? (
               <button
                 onClick={() => void stopIndexScan()}
@@ -314,6 +342,7 @@ export function FilesTab() {
                           onClick={() => {
                             setSelected(active ? null : entry);
                             setDestination("");
+                            setNewName("");
                           }}
                           className="min-w-0 flex-1 text-left"
                           aria-label={`${entry.name} ayrıntıları`}
@@ -393,9 +422,38 @@ export function FilesTab() {
                             >
                               <MoveRight className="h-2.5 w-2.5" /> taşı
                             </button>
+                            <button
+                              onClick={() => proposeIndexCopy(entry, destination)}
+                              disabled={!destination.trim()}
+                              className="flex items-center gap-1 rounded-md border border-white/[0.08] px-2 py-1 font-mono-ui text-[7.5px] uppercase tracking-[0.07em] text-zinc-400 transition hover:text-white disabled:opacity-40"
+                            >
+                              <Copy className="h-2.5 w-2.5" /> kopyala
+                            </button>
+                          </div>
+                          <div className="flex gap-1">
+                            <input
+                              value={newName}
+                              onChange={(event) => setNewName(event.target.value)}
+                              placeholder="Yeni ad (ör. rapor-2026.pdf)"
+                              className="min-w-0 flex-1 rounded-md border border-white/[0.07] bg-black/25 px-2 py-1.5 font-mono-ui text-[8.5px] text-zinc-200 outline-none placeholder:text-zinc-700 focus:border-mog-500/30"
+                              aria-label="Yeni öğe adı"
+                              spellCheck={false}
+                              maxLength={120}
+                            />
+                            <button
+                              onClick={() => {
+                                proposeIndexRename(entry, newName);
+                                setNewName("");
+                              }}
+                              disabled={!newName.trim()}
+                              className="flex items-center gap-1 rounded-md border border-white/[0.08] px-2 py-1 font-mono-ui text-[7.5px] uppercase tracking-[0.07em] text-zinc-400 transition hover:text-white disabled:opacity-40"
+                            >
+                              <Pencil className="h-2.5 w-2.5" /> adlandır
+                            </button>
                           </div>
                           <p className="text-[7.5px] leading-relaxed text-zinc-700">
-                            Taşıma ve silme yalnızca onay penceresinden sonra uygulanır. Silme geri dönüşüm kutusuna taşır.
+                            Taşıma, kopyalama, yeniden adlandırma ve silme yalnızca onay penceresinden sonra uygulanır.
+                            Silme geri dönüşüm kutusuna taşır.
                           </p>
                         </div>
                       ) : null}
@@ -449,6 +507,34 @@ export function FilesTab() {
               >
                 <FolderPlus className="h-3 w-3" /> İzinli klasör ekle
               </button>
+              <button
+                onClick={() => void indexAllDrives()}
+                disabled={!bridge}
+                className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.02] py-1.5 text-[9.5px] font-medium text-zinc-300 transition hover:bg-white/[0.05] disabled:opacity-40"
+              >
+                <HardDrive className="h-3 w-3" /> Tüm diskleri ekle ve tara
+              </button>
+              <div className="mt-2 flex gap-1">
+                <input
+                  value={newFolder}
+                  onChange={(event) => setNewFolder(event.target.value)}
+                  placeholder="Yeni klasör adı"
+                  className="min-w-0 flex-1 rounded-md border border-white/[0.07] bg-black/25 px-2 py-1 font-mono-ui text-[8.5px] text-zinc-300 outline-none placeholder:text-zinc-700 focus:border-mog-500/30"
+                  aria-label="Yeni klasör adı"
+                  maxLength={80}
+                  spellCheck={false}
+                />
+                <button
+                  onClick={() => {
+                    proposeIndexCreateFolder(newFolder);
+                    setNewFolder("");
+                  }}
+                  disabled={!newFolder.trim() || !bridge}
+                  className="rounded-md border border-white/[0.08] px-2 py-1 font-mono-ui text-[7px] uppercase tracking-[0.06em] text-zinc-400 transition hover:text-white disabled:opacity-40"
+                >
+                  oluştur
+                </button>
+              </div>
             </div>
 
             <div className="rounded-xl border border-white/[0.06] bg-white/[0.018] p-3">

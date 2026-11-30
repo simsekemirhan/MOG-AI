@@ -14,6 +14,7 @@ const { UsageTracker } = require("../usage.cjs");
 const root = path.resolve(__dirname, "..", "..");
 const rendererDir = path.join(root, "dist");
 const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "mog-test-"));
+let filesRoot = null;
 let failures = 0;
 const check = (label, ok, detail = "") => {
   console.log(`${ok ? "✔" : "✖"} ${label}${detail ? ` — ${detail}` : ""}`);
@@ -120,6 +121,49 @@ function mockSttServer() {
 
     const search = await readJson("/api/index/search?q=desktop");
     check("indeks araması", search.ok === true && Array.isArray(search.results), `${search.total ?? 0} sonuç`);
+
+    /* New v3.4 endpoints: explicit roots, drive list and file operations. */
+    filesRoot = fs.mkdtempSync(path.join(os.homedir(), "mog-ops-test-"));
+    fs.mkdirSync(path.join(filesRoot, "alt"), { recursive: true });
+    fs.writeFileSync(path.join(filesRoot, "kaynak.txt"), "veri");
+    const configured = await readJson("/api/index/configure", {
+      method: "POST",
+      body: JSON.stringify({ enabled: true, roots: [filesRoot], exclusions: [], autoWatch: false, maxFiles: 2000 }),
+    });
+    check("indeks yapılandırma (özel kök)", configured.indexable === true && configured.roots?.length === 1, configured.roots?.[0]);
+
+    const drives = await readJson("/api/index/drives");
+    check("disk listesi ucu", drives.ok === true && Array.isArray(drives.drives), `${drives.drives?.length ?? 0} disk`);
+
+    const mkdir = await readJson("/api/index/create-folder", {
+      method: "POST",
+      body: JSON.stringify({ parent: filesRoot, name: "Yeni Klasor" }),
+    });
+    check("klasör oluşturma ucu", mkdir.ok === true && fs.existsSync(path.join(filesRoot, "Yeni Klasor")), mkdir.message);
+
+    const write = await readJson("/api/index/write-file", {
+      method: "POST",
+      body: JSON.stringify({ parent: filesRoot, name: "not", content: "merhaba" }),
+    });
+    check("dosya yazma ucu", write.ok === true && fs.existsSync(path.join(filesRoot, "not.txt")), write.message);
+
+    const copy = await readJson("/api/index/copy", {
+      method: "POST",
+      body: JSON.stringify({ source: path.join(filesRoot, "kaynak.txt"), destination: path.join(filesRoot, "alt") }),
+    });
+    check("kopyalama ucu", copy.ok === true, copy.message);
+
+    const rename = await readJson("/api/index/rename", {
+      method: "POST",
+      body: JSON.stringify({ path: path.join(filesRoot, "alt", "kaynak.txt"), name: "kopya.txt" }),
+    });
+    check("yeniden adlandırma ucu", rename.ok === true && fs.existsSync(path.join(filesRoot, "alt", "kopya.txt")), rename.message);
+
+    const deep = await readJson("/api/index/deep-search?q=kopya");
+    check("derin arama ucu", deep.ok === true && deep.deep === true, `${deep.total ?? 0} sonuç`);
+
+    const install = await readJson("/api/index/install", { method: "POST", body: JSON.stringify({ spec: "7zip" }) });
+    check("kurulum köprüsü masaüstü yokken reddediyor", install.ok === false, install.message);
   } catch (error) {
     console.error(`✖ test hatası: ${error.message}`);
     failures += 1;
@@ -128,6 +172,7 @@ function mockSttServer() {
     await service.close();
     try {
       fs.rmSync(userDataDir, { recursive: true, force: true });
+      if (filesRoot) fs.rmSync(filesRoot, { recursive: true, force: true });
     } catch {
       /* noop */
     }

@@ -229,6 +229,13 @@ export interface MogBridge {
   indexReveal?: (targetPath: string) => Promise<BridgeResult>;
   indexTrash?: (targetPath: string) => Promise<BridgeResult>;
   indexMove?: (sourcePath: string, destinationDir: string) => Promise<BridgeResult>;
+  indexDeepSearch?: (query: string, limit?: number) => Promise<IndexQueryResult & { deep?: boolean; examined?: number }>;
+  indexDrives?: () => Promise<{ ok: boolean; drives: Array<{ path: string; indexed: boolean }> }>;
+  indexCreateFolder?: (parentDir: string, name: string) => Promise<BridgeResult & { path?: string }>;
+  indexWriteFile?: (parentDir: string, name: string, content: string) => Promise<BridgeResult & { path?: string }>;
+  indexCopy?: (sourcePath: string, destinationDir: string) => Promise<BridgeResult & { path?: string }>;
+  indexRename?: (targetPath: string, name: string) => Promise<BridgeResult & { path?: string }>;
+  indexInstall?: (spec: string) => Promise<BridgeResult>;
   indexPickRoots?: () => Promise<{ ok: boolean; paths: string[]; message?: string }>;
   indexStop?: () => Promise<BridgeResult>;
   getAutoStart?: () => Promise<{ ok: boolean; enabled: boolean; supported: boolean; message?: string }>;
@@ -594,6 +601,13 @@ export type LocalAction =
   | { kind: "research"; query: string }
   | { kind: "file-search"; query: string }
   | { kind: "file-open"; query: string }
+  | { kind: "file-mkdir"; name: string }
+  | { kind: "file-write"; name: string; content: string }
+  | { kind: "file-copy"; query: string; destination: string }
+  | { kind: "file-rename"; query: string; name: string }
+  | { kind: "file-trash"; query: string }
+  | { kind: "file-install"; spec: string }
+  | { kind: "index-all-drives" }
   | { kind: "scan-index" }
   | { kind: "mic-off" }
   | { kind: "mic-on" }
@@ -880,11 +894,11 @@ function helpAnswer(ctx: LocalContext): string {
       "• **Chat** — natural voice or text conversation",
       "• **Research** — real web sources with a briefing",
       "• **Control** — allow-listed apps, folders and system stats",
-      "• **Files** — local index search inside folders you allowed",
-      "• **Memory** — persistent preferences and context",
+      "• **Files** — local index search inside folders you allowed; find, create, copy, rename, recycle",
+      "• **Memory** — persistent preferences and context; completed research is summarised here",
       "• **Settings** — provider, voice, privacy and Windows integration",
       "",
-      "Try: “open Spotify”, “open report.pdf”, “find budget folder”, “research quantum computing”, “MOG, what's the time?”",
+      "Try: “open Spotify”, “open report.pdf”, “find budget folder”, “research quantum computing”, “create folder backups”, “copy report.pdf to D:\\backup”, “rename report.pdf to report-2026”, “install Notepad++”, “scan all drives”, “MOG, what's the time?”",
     ].join("\n");
   }
   return [
@@ -892,11 +906,11 @@ function helpAnswer(ctx: LocalContext): string {
     "• **Sohbet** — sesli veya yazılı doğal konuşma",
     "• **Araştırma** — gerçek internet kaynakları ve özet brifing",
     "• **Kontrol** — izinli uygulamalar, klasörler ve gerçek sistem verileri",
-    "• **Dosyalar** — yalnızca izin verdiğin klasörlerde yerel indeks araması",
-    "• **Hafıza** — kalıcı tercihler ve konuşma bağlamı",
+    "• **Dosyalar** — yalnızca izin verdiğin klasörlerde yerel indeks araması; bul, oluştur, kopyala, adlandır, geri dönüşüme taşı",
+    "• **Hafıza** — kalıcı tercihler ve konuşma bağlamı; tamamlanan araştırmalar buraya özetlenir",
     "• **Ayarlar** — sağlayıcı, ses, mikrofon, gizlilik ve Windows entegrasyonu",
     "",
-    "Örnekler: “Spotify'ı aç”, “rapor.pdf dosyasını aç”, “projeler klasörünü aç”, “bütçe nerede”, “indeksi tara”, “kuantum bilgisayarları araştır”.",
+    "Örnekler: “Spotify'ı aç”, “rapor.pdf dosyasını aç”, “bütçe nerede”, “indeksi tara”, “tüm diskleri tara”, “yedekler klasörü oluştur”, “not oluştur plan: yarın toplantı var”, “rapor.pdf dosyasını D:\\yedek klasörüne kopyala”, “rapor.pdf dosyasının adını rapor-2026 yap”, “Notepad++ kur”, “kuantum bilgisayarları araştır”.",
     "",
     ctx.bridge
       ? "Masaüstü servisi bağlı; izinli bilgisayar işlemlerini onayınla yapabilirim."
@@ -982,6 +996,17 @@ export function matchLocalIntent(raw: string, ctx: LocalContext): LocalIntent | 
     return { reply: tr ? "Klasörü onayına sunuyorum." : "Submitting the folder for approval.", action: { kind: "open-path", path: pathMatch[0].trim() } };
   }
 
+  if (/(tüm (?:disk|sürücü)|bütün (?:disk|sürücü)|bilgisayarımı tamamen|tüm bilgisayarı|bütün bilgisayarı|all drives|whole (?:computer|pc))/i.test(lower)) {
+    return {
+      reply: tr
+        ? ctx.bridge
+          ? "Tüm diskleri indekse ekleyip taramayı başlatıyorum. Sistem ve kimlik klasörleri yine hariç tutulur; onayını istiyorum."
+          : "Tüm diskleri taramak için MOG masaüstü uygulamasını çalıştır."
+        : "I'll add all drives to the index and start scanning. System and credential folders stay excluded; I need your approval.",
+      action: ctx.bridge ? { kind: "index-all-drives" } : undefined,
+    };
+  }
+
   if (/(indeksi tara|indeksi yenile|dosyalarımı tara|bilgisayarı tara|yeniden tara|scan (my )?(files|index))/i.test(lower)) {
     return {
       reply: tr
@@ -991,6 +1016,132 @@ export function matchLocalIntent(raw: string, ctx: LocalContext): LocalIntent | 
         : "Scanning the folders you allowed. Only names and paths are indexed.",
       action: ctx.bridge ? { kind: "scan-index" } : undefined,
     };
+  }
+
+  /* ---- local file commands (desktop bridge only) -------------------------- */
+  const tidy = (value: string) =>
+    value.replace(/^[\s"'“”‘’]+|[\s"'“”‘’]+$/g, "").replace(/\s+(?:lütfen|please)$/i, "").trim();
+  const folderPattern = /(?:klas(?:ö|o)r|dizin|folder)/i;
+
+  const mkdirMatch =
+    text.match(/(?:klas(?:ö|o)r|dizin|folder)\s*(?:oluştur|yarat|ekle|create|make)\s*[:\-]?\s*["“]?([^"”\n]{2,80})/i) ||
+    text.match(
+      /^["“]?([^"”\n]{2,80}?)["”]?\s+(?:adında\s+|adli\s+|adlı\s+)?(?:bir\s+)?(?:klas(?:ö|o)r(?:ü|u)?|dizin(?:i)?)\s+(?:oluştur|yarat|ekle|create|make)/i
+    );
+  if (mkdirMatch && ctx.bridge) {
+    const name = tidy(mkdirMatch[1]);
+    if (name && name.length <= 80) {
+      return {
+        reply: tr
+          ? `**${name}** adında bir klasör oluşturmak istiyorum. Onayına sunuyorum.`
+          : `I'd like to create a folder named **${name}**. Submitting for your approval.`,
+        action: { kind: "file-mkdir", name },
+      };
+    }
+  }
+
+  const noteMatch = text.match(
+    /(?:not|metin dosyas[ıi]|dosya|belge|note|file)\s*(?:oluştur|yaz|kaydet|ekle|create|write)\s*[:\-]?\s*([^\n]{2,140})/i
+  );
+  if (noteMatch && ctx.bridge && !folderPattern.test(noteMatch[0])) {
+    const rawNote = noteMatch[1].trim();
+    const colon = rawNote.indexOf(":");
+    const name = tidy(colon > 0 ? rawNote.slice(0, colon) : rawNote);
+    const content = colon > 0 ? rawNote.slice(colon + 1).trim() : "";
+    if (name && name.length <= 80) {
+      return {
+        reply: tr
+          ? `**${name}** dosyasını ${content ? "içeriğiyle birlikte " : ""}oluşturmak istiyorum. Onayına sunuyorum.`
+          : `I'd like to create the file **${name}**. Submitting for your approval.`,
+        action: { kind: "file-write", name, content },
+      };
+    }
+  }
+
+  const trashMatch =
+    text.match(/(?:sil|çöpe at|çöpe taşı|geri dönüşüme|delete|remove)\s*[:\-]?\s*["“]?([^"”\n]{2,120})/i) ||
+    text.match(/([^"\n]{2,120}?)\s+(?:dosyasını|klasörünü|dosyayı|klasörü|dosyasini)\s*(?:sil|çöpe at|çöpe taşı|delete|remove)/i);
+  if (
+    trashMatch &&
+    ctx.bridge &&
+    !/(hafıza|hafizayi|hafızayı|geçmiş|sohbet|konuşma|memory|chat)/i.test(lower) &&
+    (folderPattern.test(text) || /\.[a-z0-9]{1,8}\b/i.test(trashMatch[1]))
+  ) {
+    const query = tidy(trashMatch[1]);
+    if (query) {
+      return {
+        reply: tr
+          ? `**${query}** için eşleşen öğeyi bulup geri dönüşüm kutusuna taşımak istiyorum. Onayına sunuyorum.`
+          : `I'll find **${query}** and move it to the recycle bin after your approval.`,
+        action: { kind: "file-trash", query },
+      };
+    }
+  }
+
+  const copyMatch =
+    text.match(
+      /(?:kopyala|copy)\s+["“]?([^"”\n]{2,120}?)["”]?\s+(?:şuraya|buraya|to)\s+["“]?([a-zA-Z]:[\\/][^"”\n]+)["”]?/i
+    ) ||
+    text.match(
+      /([^"\n]{2,120}?)\s+(?:dosyasını|klasörünü|dosyayı|klasörü|file|folder)\s+["“]?([a-zA-Z]:[\\/][^"\n]*?)["”]?\s*(?:klasörüne|klasörüna|içine|içerisine)?\s*(?:kopyala|copy)/i
+    );
+  if (copyMatch && ctx.bridge) {
+    const query = tidy(copyMatch[1]);
+    const destination = tidy(copyMatch[2]).replace(/[.!?]+$/, "").trim();
+    if (query && destination) {
+      return {
+        reply: tr
+          ? `**${query}** öğesini **${destination}** klasörüne kopyalamak istiyorum. Onayına sunuyorum.`
+          : `I'd like to copy **${query}** to **${destination}**. Submitting for approval.`,
+        action: { kind: "file-copy", query, destination },
+      };
+    }
+  }
+
+  const renameMatch =
+    text.match(
+      /(?:yeniden adlandır|rename)\s+["“]?([^"”\n]{2,120}?)["”]?\s+(?:to|olarak|şu şekilde)\s+["“]?([^"”\n]{1,120})["”]?/i
+    ) ||
+    text.match(
+      /([^"\n]{2,120}?)\s+(?:dosyasının|klasörünün|dosyanın|klasörün|dosyasını|klasörünü)?\s*adını\s+["“]?([^"”\n]{1,120}?)["”]?\s*(?:yap|olarak değiştir|değiştir)/i
+    );
+  if (renameMatch && ctx.bridge) {
+    const query = tidy(renameMatch[1]);
+    const name = tidy(renameMatch[2]);
+    if (query && name) {
+      return {
+        reply: tr
+          ? `**${query}** öğesinin adını **${name}** yapmak istiyorum. Onayına sunuyorum.`
+          : `I'd like to rename **${query}** to **${name}**. Submitting for approval.`,
+        action: { kind: "file-rename", query, name },
+      };
+    }
+  }
+
+  if (/(?:^|\s)(?:kur|yükle|install)(?:\s|$)/i.test(lower)) {
+    const installMatch =
+      text.match(
+        /(?:^|\s)(?:kur|yükle|install)\s*[:\-]?\s*["“]?([\p{L}\p{N}][\p{L}\p{N} ._+()\-]{1,60})["”]?/iu
+      ) ||
+      text.match(
+        /^["“]?([\p{L}\p{N}][\p{L}\p{N} ._+()\-]{1,60}?)["”]?\s+(?:programını|uygulamasını|oyununu|programini|uygulamasini)?\s*(?:kur|yükle|install)(?:\s|$)/iu
+      );
+    const spec = installMatch ? tidy(installMatch[1]) : "";
+    if (spec && !/^(bir|şu|bu|the|a|an)$/i.test(spec)) {
+      if (!ctx.bridge) {
+        return {
+          reply: tr
+            ? "Program kurma yalnızca MOG masaüstü uygulamasında kullanılabilir."
+            : "Installing programs is only available in the MOG desktop app.",
+        };
+      }
+      return {
+        reply: tr
+          ? `**${spec}** kurulumunu başlatmak istiyorum. Onayına sunuyorum.`
+          : `I'd like to install **${spec}**. Submitting for your approval.`,
+        action: { kind: "file-install", spec },
+      };
+    }
   }
 
   const searchMatch = text.match(/(?:dosya(?:yı|yi)?\s+ara|dosyasını bul|dosyasini bul|klasörünü bul|klasorunu bul|find file|search files?)\s*[:\-]?\s*(.+)/i);
@@ -1015,7 +1166,9 @@ export function matchLocalIntent(raw: string, ctx: LocalContext): LocalIntent | 
   }
 
   if (ctx.internetResearch !== false) {
-    const researchMatch = text.match(/(?:araştır|arastir|internetten ara|haberleri|güncel bilgi|kaynaklı|research|look up)\s*[:\-]?\s*(.+)/i);
+    const researchMatch =
+      text.match(/(?:araştır|arastir|internetten ara|haberleri|güncel bilgi|kaynaklı|research|look up)\s*[:\-]?\s*(.+)/i) ||
+      text.match(/^(.{3,120}?)\s+(?:hakkında\s+)?(?:araştır|arastir|research|look up)[.!?]*$/i);
     if (researchMatch && researchMatch[1].length > 2) {
       return { reply: tr ? "Kaynakları tarıyorum." : "Scanning sources.", action: { kind: "research", query: researchMatch[1].replace(/[?.!]+$/, "").trim() } };
     }

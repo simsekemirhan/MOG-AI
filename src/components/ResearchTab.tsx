@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   ArrowUpRight,
   BookOpen,
+  BrainCircuit,
   Copy,
   Globe2,
   Loader2,
@@ -281,6 +282,13 @@ export function ResearchTab() {
                 </p>
               ) : null}
             </div>
+
+            {settings.memoryEnabled && research.sources.length ? (
+              <p className="flex items-center gap-1.5 px-1 text-[9px] text-zinc-600">
+                <BrainCircuit className="h-3 w-3 shrink-0 text-mog-400/70" />
+                Bu brifing kısa bir özet olarak hafızaya kaydedildi; sonraki konuşmalarda kullanabilirim.
+              </p>
+            ) : null}
 
             <div>
               <div className="flex items-center justify-between">

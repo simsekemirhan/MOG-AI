@@ -1690,6 +1690,36 @@ function registerIpc() {
     if (!trustedSender(event) || !localIndexer) return { ok: false, message: "Yerel indeks kullanılamıyor." };
     return localIndexer.move(String(source || ""), String(destination || ""));
   });
+  ipcMain.handle("mog:index-deep-search", (event, query, limit) => {
+    if (!trustedSender(event) || !localIndexer) {
+      return { ok: false, message: "Yerel indeks kullanılamıyor.", results: [], total: 0 };
+    }
+    return localIndexer.deepSearch(String(query || ""), Number(limit) || 24);
+  });
+  ipcMain.handle("mog:index-drives", (event) => {
+    if (!trustedSender(event) || !localIndexer) return { ok: false, drives: [] };
+    return { ok: true, drives: localIndexer.drives() };
+  });
+  ipcMain.handle("mog:index-create-folder", (event, parent, name) => {
+    if (!trustedSender(event) || !localIndexer) return { ok: false, message: "Yerel indeks kullanılamıyor." };
+    return localIndexer.createFolder(String(parent || ""), String(name || ""));
+  });
+  ipcMain.handle("mog:index-write-file", (event, parent, name, content) => {
+    if (!trustedSender(event) || !localIndexer) return { ok: false, message: "Yerel indeks kullanılamıyor." };
+    return localIndexer.writeTextFile(String(parent || ""), String(name || ""), String(content || ""));
+  });
+  ipcMain.handle("mog:index-copy", (event, source, destination) => {
+    if (!trustedSender(event) || !localIndexer) return { ok: false, message: "Yerel indeks kullanılamıyor." };
+    return localIndexer.copy(String(source || ""), String(destination || ""));
+  });
+  ipcMain.handle("mog:index-rename", (event, target, name) => {
+    if (!trustedSender(event) || !localIndexer) return { ok: false, message: "Yerel indeks kullanılamıyor." };
+    return localIndexer.rename(String(target || ""), String(name || ""));
+  });
+  ipcMain.handle("mog:index-install", (event, spec) => {
+    if (!trustedSender(event) || !localIndexer) return { ok: false, message: "Yerel indeks kullanılamıyor." };
+    return localIndexer.install(String(spec || "").slice(0, 180));
+  });
   ipcMain.handle("mog:index-pick-roots", async (event) => {
     if (!trustedSender(event)) return { ok: false, paths: [], message: "Yetkisiz çağrı reddedildi." };
     try {
@@ -1741,6 +1771,58 @@ function registerIpc() {
   });
 }
 
+/* winget bridge: fixed argv, no shell, validated single token from the indexer.
+ * Installations run detached and are reported as "started" — winget itself
+ * shows progress in its own window/history. */
+function installPackageViaWinget(name) {
+  return new Promise((resolve) => {
+    if (process.platform !== "win32") {
+      resolve({ ok: false, message: "Program kurma Windows'ta kullanılabilir." });
+      return;
+    }
+    let settled = false;
+    const finish = (result) => {
+      if (!settled) {
+        settled = true;
+        resolve(result);
+      }
+    };
+    try {
+      const probe = spawnSync("where", ["winget"], { windowsHide: true, timeout: 8000, encoding: "utf8" });
+      if (probe.status !== 0) {
+        finish({
+          ok: false,
+          message: "winget bulunamadı. Microsoft Store'dan “Uygulama Yükleyici”ni kurup tekrar dene.",
+        });
+        return;
+      }
+      const child = spawn(
+        "winget",
+        [
+          "install",
+          "--name",
+          name,
+          "--silent",
+          "--accept-package-agreements",
+          "--accept-source-agreements",
+          "--disable-interactivity",
+        ],
+        { windowsHide: true, stdio: "ignore", shell: false, detached: true }
+      );
+      child.once("error", (error) => finish({ ok: false, message: `winget başlatılamadı: ${error.message}` }));
+      child.once("spawn", () => {
+        child.unref();
+        finish({
+          ok: true,
+          message: `${name} için winget kurulumu arka planda başlatıldı. Bitince Başlat menüsünde görünür.`,
+        });
+      });
+    } catch (error) {
+      finish({ ok: false, message: `Kurulum başlatılamadı: ${String(error?.message || error).slice(0, 120)}` });
+    }
+  });
+}
+
 async function bootstrap() {
   hiddenLaunch = process.argv.includes("--hidden");
   logStartup("boot", `v${app.getVersion()} · packaged=${app.isPackaged} · hidden=${hiddenLaunch} · pid=${process.pid}`);
@@ -1759,6 +1841,7 @@ async function bootstrap() {
     showItemInFolder: (target) => shell.showItemInFolder(target),
     trashItem: (target) => shell.trashItem(target),
     openExternal: (target) => shell.openExternal(target),
+    installPackage: installPackageViaWinget,
   });
   try {
     usageTracker = new UsageTracker({

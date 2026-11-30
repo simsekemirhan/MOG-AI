@@ -35,6 +35,13 @@ contextBridge.exposeInMainWorld("mogAPI", {
   indexReveal: (targetPath) => invoke("mog:index-reveal", String(targetPath)),
   indexTrash: (targetPath) => invoke("mog:index-trash", String(targetPath)),
   indexMove: (sourcePath, destinationDir) => invoke("mog:index-move", String(sourcePath), String(destinationDir)),
+  indexDeepSearch: (query, limit) => invoke("mog:index-deep-search", String(query), Number(limit) || 24),
+  indexDrives: () => invoke("mog:index-drives"),
+  indexCreateFolder: (parentDir, name) => invoke("mog:index-create-folder", String(parentDir), String(name)),
+  indexWriteFile: (parentDir, name, content) => invoke("mog:index-write-file", String(parentDir), String(name), String(content)),
+  indexCopy: (sourcePath, destinationDir) => invoke("mog:index-copy", String(sourcePath), String(destinationDir)),
+  indexRename: (targetPath, name) => invoke("mog:index-rename", String(targetPath), String(name)),
+  indexInstall: (spec) => invoke("mog:index-install", String(spec)),
   indexPickRoots: () => invoke("mog:index-pick-roots"),
   onIndexStatus: (callback) => {
     const listener = (_event, status) => callback(status);

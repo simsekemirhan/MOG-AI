@@ -3,6 +3,35 @@
 Son güncelleme: 30.11.2026
 Sürüm: 3.3.0 (web + yerel servis + masaüstü) · masaüstü köprüsü v3.3.0 · EXE **88.065.047 bayt**, SHA-256 `0d6067f95217e9a9ac6c770399857a6eaee…` (tam: `0D6067F95217E9A9AC6C770399857A6EAEEDC958218C47EC1079BF5126F14C88`)
 
+## 7.0 güncellemesi — Araştırmayı hatırlama, tüm bilgisayarı tanıma ve dosya işlemleri
+
+### 1. Araştırma → kalıcı hafıza
+- [x] Başarılı her araştırma `Araştırma · <konu>: <150 karakterlik özet>` biçiminde `fact` kategorisinde hafızaya yazılır (`MogContext.runResearch`). Hafıza kapalıysa yazılmaz; kaynak bulunamadıysa özet uydurulmaz.
+- [x] Kayıtlar mevcut 80 kayıt sınırına ve yinelenen metin filtresine tabidir; Hafıza sekmesinden düzenlenebilir/silinebilir.
+- [x] Araştırma sekmesinde brifingin hafızaya özetlendiği bilgisi gösterilir.
+- [x] “X araştır” (sondaki fiil) kalıbı da araştırma niyeti olarak tanınır.
+
+### 2. Bilgisayarı tamamen tanıma ve derin arama
+- [x] `desktop/indexer.cjs` → `availableDrives()` (Windows'ta C:…Z:, A/B atlanır) ve `drives()`.
+- [x] `deepSearch()`: önbellek indeksinde sonuç yoksa izinli köklerde canlı arama; 6 sn / 9.000 öğe bütçesi, sembolik bağ ve dışlamalar korunur, bulunanlar indekse eklenir.
+- [x] Yeni uçlar: `GET /api/index/deep-search`, `GET /api/index/drives`; IPC `mog:index-deep-search`, `mog:index-drives`.
+- [x] **“Tüm diskleri ekle ve tara”** (Dosyalar) ve **“tüm diskleri tara / bilgisayarımı tamamen tara”** komutu: onay penceresi → diskler kök olarak eklenir, `maxFiles` 60.000'e çıkar, tarama başlar. Sistem/kimlik klasörleri değişmez biçimde hariçtir.
+
+### 3. Dosya işlemleri ve program kurma
+- [x] `createFolder`, `writeTextFile` (≤40 KB), `copy`, `rename`, `install` indeksleyicide; tümü `assertSafeTarget` + tek yol parçası doğrulaması (`safeChildName`; `..`, ayırıcı, ayrılmış Windows adları reddedilir).
+- [x] `install`: izinli kökteki `.exe/.msi/.msix/.appx` → kurulum sihirbazı; aksi halde `winget install --name <paket> --silent --accept-* --disable-interactivity` **kabuksuz ve sabit argümanlarla**. Tırnak/`;|&<>` enjeksiyonu reddedilir.
+- [x] Yeni uçlar: `/api/index/create-folder`, `/write-file`, `/copy`, `/rename`, `/install`; IPC karşılıkları ve `preload` köprüsü.
+- [x] Sohbet niyetleri: “X klasörü oluştur”, “not oluştur başlık: içerik”, “X dosyasını D:\hedef klasörüne kopyala”, “X dosyasının adını Y yap”, “X dosyasını sil”, “X kur/yükle”. Hepsi onay ister; silme geri dönüşüm kutusuna taşır.
+- [x] Dosyalar modülünde hızlı işlemler: yeni klasör oluştur, kopyala, yeniden adlandır, “tüm diskler”.
+
+### 4. Doğrulama
+- [x] `npm --prefix desktop run test:file-ops` → **10/10 FILE OPS OK** (oluştur/yaz/kopyala/adlandır/derin arama, yol kaçışı ve kök dışı reddi, köprüsüz kurulum reddi).
+- [x] `npm --prefix desktop run test:service` → **22/22 SERVICE OK** (yeni uçlar, kök yapılandırma, disk listesi, dosya işlemleri, derin arama, kurulum reddi dahil).
+- [x] `npx tsc --noEmit` → 0 hata; `npm run build` → başarılı (649 KB tek dosya).
+- [x] Niyet testi (esbuild ile gerçek `matchLocalIntent`): 11/11 komut doğru eyleme çözüldü.
+- [ ] Gerçek mikrofonla sesli doğrulama ve gerçek `winget` kurulumu bu ortamda çalıştırılmadı; saha testi gerekir.
+
+
 ## 6.1 güncellemesi — Ses algılama düzeltmesi, bilgisayar kontrolü ve akıllı hafıza
 
 ### 1. Mikrofon ve doğal sohbet (kök neden + düzeltme)
