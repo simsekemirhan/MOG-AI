@@ -1,19 +1,24 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   BrainCircuit,
+  Check,
   Database,
   Download,
+  Gamepad2,
   MessageSquare,
+  Pencil,
   Pin,
   PinOff,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Trash2,
   VolumeX,
+  X,
 } from "lucide-react";
 import { useMog } from "@/state/MogContext";
-import { formatRelative, type MemoryCategory } from "@/lib/mog";
+import { formatRelative, type GameEntry, type MemoryCategory, type UsageReport } from "@/lib/mog";
 import { Switch } from "@/components/ui";
 import { cn } from "@/utils/cn";
 
@@ -29,6 +34,7 @@ export function MemoryTab() {
     updateSettings,
     memories,
     addMemory,
+    updateMemory,
     removeMemory,
     togglePinMemory,
     clearMemories,
@@ -39,7 +45,34 @@ export function MemoryTab() {
   } = useMog();
   const [note, setNote] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState("");
+  const [usage, setUsage] = useState<UsageReport | null>(null);
+  const [games, setGames] = useState<GameEntry[]>([]);
   const conversationCount = chat.filter((message) => message.action !== "welcome").length;
+
+  const loadUsage = async () => {
+    if (!window.mogAPI?.getUsageInsights) return;
+    try {
+      setUsage(await window.mogAPI.getUsageInsights());
+    } catch {
+      /* insight panel stays empty */
+    }
+  };
+
+  useEffect(() => {
+    if (!settings.usageLearning) return;
+    void loadUsage();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.usageLearning]);
+
+  useEffect(() => {
+    if (!window.mogAPI?.listGames) return;
+    void window.mogAPI
+      .listGames()
+      .then((result) => setGames(result.ok ? result.games.slice(0, 8) : []))
+      .catch(() => setGames([]));
+  }, []);
 
   const saveNote = () => {
     const clean = note.trim();
@@ -243,9 +276,54 @@ export function MemoryTab() {
                           {formatRelative(memory.at, settings.language)}
                         </span>
                       </div>
-                      <p className="mt-1.5 text-[10.5px] leading-relaxed text-zinc-300">{memory.text}</p>
+                      {editingId === memory.id ? (
+                        <div className="mt-1.5 space-y-1.5">
+                          <textarea
+                            value={editingText}
+                            onChange={(event) => setEditingText(event.target.value)}
+                            rows={2}
+                            maxLength={200}
+                            className="w-full resize-none rounded-md border border-mog-500/30 bg-black/30 px-2 py-1.5 text-[10.5px] leading-relaxed text-zinc-200 outline-none"
+                            aria-label="Hafıza kaydını düzenle"
+                          />
+                          <div className="flex gap-1.5">
+                            <button
+                              onClick={() => {
+                                updateMemory(memory.id, editingText);
+                                setEditingId(null);
+                                setEditingText("");
+                              }}
+                              className="flex items-center gap-1 rounded-md bg-mog-600 px-2 py-1 text-[8.5px] font-medium text-white"
+                            >
+                              <Check className="h-2.5 w-2.5" /> kaydet
+                            </button>
+                            <button
+                              onClick={() => {
+                                setEditingId(null);
+                                setEditingText("");
+                              }}
+                              className="flex items-center gap-1 rounded-md border border-white/10 px-2 py-1 text-[8.5px] text-zinc-400"
+                            >
+                              <X className="h-2.5 w-2.5" /> vazgeç
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="mt-1.5 text-[10.5px] leading-relaxed text-zinc-300">{memory.text}</p>
+                      )}
                     </div>
                     <div className="flex shrink-0 flex-col gap-1">
+                      <button
+                        onClick={() => {
+                          setEditingId(memory.id);
+                          setEditingText(memory.text);
+                        }}
+                        className="rounded p-1 text-zinc-600 transition hover:bg-white/[0.055] hover:text-zinc-300"
+                        aria-label="Anıyı düzenle"
+                        title="Düzenle"
+                      >
+                        <Pencil className="h-2.5 w-2.5" />
+                      </button>
                       <button
                         onClick={() => togglePinMemory(memory.id)}
                         className={cn(
@@ -270,6 +348,111 @@ export function MemoryTab() {
                 </div>
               ))
             )}
+          </div>
+        </section>
+
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="font-mono-ui text-[8px] uppercase tracking-[0.16em] text-zinc-500">İlgi alanlarım</span>
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => void loadUsage()}
+                disabled={!settings.usageLearning || !bridge}
+                className="flex h-6 items-center gap-1 rounded border border-white/[0.06] px-1.5 font-mono-ui text-[7px] uppercase tracking-[0.07em] text-zinc-500 transition hover:text-zinc-200 disabled:opacity-40"
+                title="Kullanım verisini yenile"
+              >
+                <RefreshCw className="h-2.5 w-2.5" /> yenile
+              </button>
+              <button
+                onClick={() => {
+                  if (!window.mogAPI?.resetUsage) {
+                    notify("Kullanım verisi yalnızca masaüstü uygulamasında tutulur.", "info");
+                    return;
+                  }
+                  void window.mogAPI
+                    .resetUsage()
+                    .then((result) => {
+                      notify(result.message ?? "Kullanım verisi silindi.", result.ok ? "success" : "error");
+                      setUsage((prev) => (prev ? { ...prev, insights: [] } : prev));
+                    })
+                    .catch(() => notify("Kullanım verisi silinemedi.", "error"));
+                }}
+                disabled={!settings.usageLearning}
+                className="flex h-6 items-center gap-1 rounded border border-white/[0.06] px-1.5 font-mono-ui text-[7px] uppercase tracking-[0.07em] text-zinc-500 transition hover:border-mog-500/25 hover:text-mog-300 disabled:opacity-40"
+              >
+                <Trash2 className="h-2.5 w-2.5" /> sıfırla
+              </button>
+            </div>
+          </div>
+          <div className="rounded-xl border border-white/[0.065] bg-white/[0.02] p-3">
+            {!settings.usageLearning ? (
+              <p className="text-[9px] leading-relaxed text-zinc-600">
+                Kapalı. Açtığında MOG yalnızca açık pencerelerin adını sayar; hangi uygulamaları ve oyunları sevdiğini
+                bu bilgisayarda öğrenir. Dosya içerikleri, mesajlar ve tuş kayıtları hiçbir zaman okunmaz.
+              </p>
+            ) : !bridge ? (
+              <p className="text-[9px] leading-relaxed text-zinc-600">
+                Kullanım öğrenimi yerel masaüstü köprüsünde çalışır. Tarayıcı sürümünde pencere verisi okunmaz.
+              </p>
+            ) : usage && usage.insights.length ? (
+              <div className="space-y-1.5">
+                {usage.insights.slice(0, 6).map((item) => {
+                  const hours = item.seconds / 3600;
+                  return (
+                    <div key={item.name} className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[10px] text-zinc-300">{item.label}</span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span className="font-mono-ui text-[7.5px] uppercase tracking-[0.07em] text-zinc-500">
+                          {hours >= 1 ? `${hours.toFixed(1)} sa` : `${Math.round(item.seconds / 60)} dk`} · {item.days} gün
+                        </span>
+                        <button
+                          onClick={() => {
+                            addMemory(`${item.label} uygulamasını sık kullanıyorum`, "preference");
+                            notify(`${item.label} hafızaya eklendi.`, "success");
+                          }}
+                          title="Hafızaya ekle (onayınla)"
+                          aria-label={`${item.label} bilgisini hafızaya ekle`}
+                          className="rounded p-0.5 text-zinc-600 transition hover:text-mog-300"
+                        >
+                          <Plus className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                <p className="pt-1 text-[7.5px] leading-relaxed text-zinc-700">{usage.note}</p>
+              </div>
+            ) : (
+              <p className="text-[9px] leading-relaxed text-zinc-600">
+                Henüz yeterli veri yok. MOG birkaç dakika içinde açık uygulamalardan ilgi alanlarını çıkarmaya başlar.
+              </p>
+            )}
+            {games.length ? (
+              <>
+                <div className="my-2.5 h-px bg-white/[0.05]" />
+                <div className="flex items-center gap-1.5">
+                  <Gamepad2 className="h-3 w-3 text-zinc-600" />
+                  <span className="font-mono-ui text-[7px] uppercase tracking-[0.1em] text-zinc-500">
+                    {games.length} kurulu oyun bulundu
+                  </span>
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {games.map((game) => (
+                    <button
+                      key={`${game.source}-${game.name}`}
+                      onClick={() => {
+                        addMemory(`${game.name} oyununu seviyorum`, "preference");
+                        notify(`${game.name} hafızaya eklendi.`, "success");
+                      }}
+                      title="Hafızaya ekle (onayınla)"
+                      className="rounded border border-white/[0.06] bg-white/[0.02] px-1.5 py-0.5 text-[8.5px] text-zinc-400 transition hover:border-mog-500/30 hover:text-mog-200"
+                    >
+                      + {game.name}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : null}
           </div>
         </section>
 

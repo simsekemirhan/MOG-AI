@@ -28,9 +28,16 @@ export interface VoiceController {
   bandsRef: React.MutableRefObject<SpectrumBands>;
   thresholdRef: React.MutableRefObject<number>;
   noiseFloorRef: React.MutableRefObject<number>;
+  micDevices: Array<{ deviceId: string; label: string }>;
+  micTestActive: boolean;
+  sttEngineLabel: string;
+  sttResolved: "webspeech" | "openai" | "none";
   startListening: () => Promise<void>;
   stopListening: () => void;
   toggleListening: () => void;
+  startMicTest: () => Promise<void>;
+  stopMicTest: () => void;
+  refreshMicDevices: () => Promise<void>;
   speak: (text: string) => void;
   enqueueSpeech: (text: string) => void;
   stopSpeaking: () => void;
@@ -42,6 +49,48 @@ export interface VoiceController {
 function getRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
   if (typeof window === "undefined") return null;
   return window.SpeechRecognition ?? window.webkitSpeechRecognition ?? null;
+}
+
+/* Packaged Electron builds have no Google speech keys, so Web Speech is not
+ * always usable: the API object exists but every request fails with "network".
+ * In that case MOG prefers the user's opt-in transcription endpoint (any
+ * OpenAI-compatible /audio/transcriptions service). */
+function whisperReady(settings: Settings): boolean {
+  return (
+    settings.sttConsent &&
+    Boolean(settings.sttBaseUrl.trim()) &&
+    Boolean(settings.sttModel.trim())
+  );
+}
+
+function resolveSttEngine(
+  settings: Settings,
+  allowWebSpeech = true
+): "webspeech" | "openai" | "none" {
+  // Chromium inside Electron exposes SpeechRecognition but has no Google
+  // service keys: every session silently retries www.google.com forever and
+  // never returns text (the exact "microphone does nothing" symptom). Web
+  // Speech is therefore only used in a real browser.
+  const desktop = Boolean(window.mogAPI?.isDesktop);
+  const webspeech = allowWebSpeech && !desktop && Boolean(getRecognitionCtor());
+  const whisper = whisperReady(settings);
+  if (settings.sttEngine === "webspeech") return webspeech ? "webspeech" : "none";
+  if (settings.sttEngine === "openai") return whisper ? "openai" : "none";
+  if (webspeech) return "webspeech";
+  return whisper ? "openai" : "none";
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const value = String(reader.result || "");
+      const comma = value.indexOf(",");
+      resolve(comma >= 0 ? value.slice(comma + 1) : value);
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Ses okunamadı."));
+    reader.readAsDataURL(blob);
+  });
 }
 
 const MALE_HINTS = ["tolga", "ahmet", "emre", "male", "erkek", "daniel", "guy", "alex", "onur", "adam"];
@@ -107,13 +156,18 @@ function applyRecognitionPhrases(
 }
 
 export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): VoiceController {
-  const supported = Boolean(getRecognitionCtor()) && typeof window !== "undefined" && "speechSynthesis" in window;
+  const [wsBroken, setWsBroken] = useState(false);
+  const sttResolved = resolveSttEngine(settings, !wsBroken);
+  const supported =
+    sttResolved !== "none" && typeof window !== "undefined" && "speechSynthesis" in window;
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState("");
   const [speaking, setSpeaking] = useState(false);
   const [sessionActive, setSessionActive] = useState(false);
   const [voiceError, setVoiceError] = useState("");
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [micDevices, setMicDevices] = useState<Array<{ deviceId: string; label: string }>>([]);
+  const [micTestActive, setMicTestActive] = useState(false);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -154,6 +208,25 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
   const interimRef = useRef("");
   const interimTimerRef = useRef<number | null>(null);
   const lastAutoSentRef = useRef("");
+  // Microphone test runs independently from speech recognition so the live
+  // meter works even when the recognition engine is unavailable.
+  const micTestRef = useRef(false);
+  // Opt-in Whisper-style transcription pipeline (MediaRecorder + VAD).
+  const recorderModeRef = useRef(false);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const discardRecorderRef = useRef(false);
+  const transcribingRef = useRef(false);
+  const transcribeAndEmitRef = useRef<(blob: Blob) => void>(() => undefined);
+  const sttErrorAtRef = useRef(0);
+  // Web Speech can exist but be permanently broken (no vendor keys in packaged
+  // Electron). These guard against a silent ~600 ms restart loop.
+  const wsBrokenRef = useRef(false);
+  const errorBurstRef = useRef(0);
+  const segmentRef = useRef({
+    chunks: [] as Blob[],
+    startedAt: 0,
+    lastVoiceAt: 0,
+  });
 
   const speechQueueRef = useRef<string[]>([]);
   const speechGenerationRef = useRef(0);
@@ -178,6 +251,29 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
     };
     levelRef.current = 0;
   }, []);
+
+  const refreshMicDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices();
+      const inputs = list
+        .filter((device) => device.kind === "audioinput")
+        .map((device, index) => ({
+          deviceId: device.deviceId,
+          label: device.label || `Mikrofon ${index + 1}`,
+        }));
+      setMicDevices(inputs);
+    } catch {
+      /* labels stay empty until the user grants microphone access */
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshMicDevices();
+    const onChange = () => void refreshMicDevices();
+    navigator.mediaDevices?.addEventListener?.("devicechange", onChange);
+    return () => navigator.mediaDevices?.removeEventListener?.("devicechange", onChange);
+  }, [refreshMicDevices]);
 
   const applySpectrum = useCallback((freq: Uint8Array, source: "mic" | "tts") => {
     const bins = 24;
@@ -228,6 +324,12 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
       : settings.ttsEngine === "edge"
         ? "Edge Neural"
         : preferredVoice?.name ?? "Sistem sesi";
+  const sttEngineLabel =
+    sttResolved === "webspeech"
+      ? "Web Speech · tarayıcı motoru"
+      : sttResolved === "openai"
+        ? `Whisper uyumlu · ${settings.sttModel || "model yok"}`
+        : "hazır değil";
 
   const clearSessionTimer = useCallback(() => {
     if (sessionTimerRef.current) {
@@ -617,6 +719,21 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
+    // A pending Whisper segment is discarded instead of transcribed.
+    discardRecorderRef.current = true;
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    if (recorder) {
+      try {
+        if (recorder.state !== "inactive") recorder.stop();
+      } catch {
+        /* noop */
+      }
+    }
+    window.setTimeout(() => {
+      discardRecorderRef.current = false;
+    }, 0);
+    recorderModeRef.current = false;
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     if (audioCtxRef.current) {
@@ -648,72 +765,161 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
     stopMicCapture();
     stopSpeaking();
     endSession();
+    micTestRef.current = false;
+    setMicTestActive(false);
     setListening(false);
     setInterim("");
   }, [endSession, stopMicCapture, stopSpeaking]);
 
   const startMicCapture = useCallback(async () => {
-    if (!navigator.mediaDevices?.getUserMedia) return false;
-    try {
-      const current = settingsRef.current;
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: current.echoCancellation,
-          noiseSuppression: current.noiseSuppression,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-      });
-      streamRef.current = stream;
-      noiseFloorRef.current = 0;
-      calibrationStartRef.current = performance.now();
-      calibrationSamplesRef.current = [];
-      const Ctx =
-        window.AudioContext ??
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!Ctx) return true;
-      const audioCtx = new Ctx();
-      audioCtxRef.current = audioCtx;
-      const source = audioCtx.createMediaStreamSource(stream);
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.75;
-      source.connect(analyser);
-      const buffer = new Float32Array(analyser.fftSize);
-      const freq = new Uint8Array(analyser.frequencyBinCount);
-      const sensitivity = Math.min(100, Math.max(0, current.micSensitivity)) / 100;
-      // More sensitivity lowers the speech gate; the ambient floor raises it.
-      const baseThreshold = 0.014 + (1 - sensitivity) * 0.075;
-      thresholdRef.current = baseThreshold;
-      const tick = () => {
-        analyser.getFloatTimeDomainData(buffer);
-        analyser.getByteFrequencyData(freq);
-        let sum = 0;
-        for (let i = 0; i < buffer.length; i += 1) sum += buffer[i] * buffer[i];
-        const rms = Math.sqrt(sum / buffer.length);
-        const elapsed = performance.now() - calibrationStartRef.current;
-        if (elapsed < 700) {
-          calibrationSamplesRef.current.push(rms);
-          const samples = calibrationSamplesRef.current;
-          const noise = samples.reduce((total, value) => total + value, 0) / Math.max(1, samples.length);
-          noiseFloorRef.current = noise;
-          thresholdRef.current = Math.max(baseThreshold, noise * 1.9 + 0.008);
-        } else if (calibrationSamplesRef.current.length) {
-          calibrationSamplesRef.current = [];
-        }
-        if (rms > thresholdRef.current) lastVoiceAtRef.current = Date.now();
-        const scaled = Math.min(1, rms * 6.2);
-        levelRef.current = levelRef.current * 0.7 + scaled * 0.3;
-        if (!speakingRef.current) applySpectrum(freq, "mic");
-        rafRef.current = requestAnimationFrame(tick);
-      };
-      tick();
-      return true;
-    } catch {
-      setVoiceError("Mikrofona erişilemedi. Tarayıcı adres çubuğundan mikrofon iznini ver ve tekrar dene.");
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setVoiceError("Bu ortam mikrofon erişimini desteklemiyor.");
       return false;
     }
-  }, [applySpectrum]);
+    const current = settingsRef.current;
+    const deviceId = current.micDeviceId.trim();
+    const baseConstraints: MediaTrackConstraints = {
+      echoCancellation: current.echoCancellation,
+      noiseSuppression: current.noiseSuppression,
+      autoGainControl: true,
+      channelCount: 1,
+      sampleRate: 48000,
+    };
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: deviceId ? { ...baseConstraints, deviceId: { exact: deviceId } } : baseConstraints,
+      });
+    } catch (error) {
+      const name = error instanceof DOMException ? error.name : "";
+      if (deviceId && (name === "OverconstrainedError" || name === "NotFoundError" || name === "DevicesNotFoundError")) {
+        // Selected device disappeared: fall back to the system default.
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: baseConstraints });
+          setVoiceError("Seçili mikrofon bulunamadı; varsayılan mikrofon kullanılıyor.");
+        } catch {
+          stream = null;
+        }
+      }
+    }
+    if (!stream) {
+      setVoiceError(
+        "Mikrofona erişilemedi. Windows Ayarlar → Gizlilik → Mikrofon iznini ve seçili cihazı kontrol et."
+      );
+      return false;
+    }
+    const mediaStream = stream;
+    streamRef.current = mediaStream;
+    // Device labels become readable only after a stream was granted.
+    void refreshMicDevices();
+    noiseFloorRef.current = 0;
+    calibrationStartRef.current = performance.now();
+    calibrationSamplesRef.current = [];
+    const Ctx =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return true;
+    const audioCtx = new Ctx();
+    audioCtxRef.current = audioCtx;
+    const source = audioCtx.createMediaStreamSource(mediaStream);
+    const analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 1024;
+    analyser.smoothingTimeConstant = 0.75;
+    source.connect(analyser);
+    const buffer = new Float32Array(analyser.fftSize);
+    const freq = new Uint8Array(analyser.frequencyBinCount);
+    const sensitivity = Math.min(100, Math.max(0, current.micSensitivity)) / 100;
+    // More sensitivity lowers the speech gate; the ambient floor raises it.
+    const baseThreshold = 0.014 + (1 - sensitivity) * 0.075;
+    thresholdRef.current = baseThreshold;
+
+    const startRecorderSegment = () => {
+      if (recorderRef.current || !recorderModeRef.current) return;
+      if (typeof MediaRecorder === "undefined") return;
+      try {
+        const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : MediaRecorder.isTypeSupported("audio/webm")
+            ? "audio/webm"
+            : "";
+        const recorder = new MediaRecorder(
+          mediaStream,
+          mime ? { mimeType: mime, audioBitsPerSecond: 64000 } : undefined
+        );
+        const segment = segmentRef.current;
+        segment.chunks = [];
+        segment.startedAt = performance.now();
+        segment.lastVoiceAt = segment.startedAt;
+        recorder.ondataavailable = (event) => {
+          if (event.data && event.data.size) segment.chunks.push(event.data);
+        };
+        recorder.onstop = () => {
+          recorderRef.current = null;
+          const chunks = segment.chunks;
+          segment.chunks = [];
+          if (discardRecorderRef.current || !chunks.length) return;
+          const blob = new Blob(chunks, { type: recorder.mimeType || mime || "audio/webm" });
+          if (blob.size < 2400) return;
+          void transcribeAndEmitRef.current(blob);
+        };
+        recorder.start(250);
+        recorderRef.current = recorder;
+      } catch {
+        /* MediaRecorder is optional */
+      }
+    };
+    const stopRecorderSegment = () => {
+      const recorder = recorderRef.current;
+      if (!recorder) return;
+      try {
+        if (recorder.state !== "inactive") recorder.stop();
+      } catch {
+        /* noop */
+      }
+    };
+    const tick = () => {
+      analyser.getFloatTimeDomainData(buffer);
+      analyser.getByteFrequencyData(freq);
+      let sum = 0;
+      for (let i = 0; i < buffer.length; i += 1) sum += buffer[i] * buffer[i];
+      const rms = Math.sqrt(sum / buffer.length);
+      const elapsed = performance.now() - calibrationStartRef.current;
+      if (elapsed < 700) {
+        calibrationSamplesRef.current.push(rms);
+        const samples = calibrationSamplesRef.current;
+        const noise = samples.reduce((total, value) => total + value, 0) / Math.max(1, samples.length);
+        noiseFloorRef.current = noise;
+        thresholdRef.current = Math.max(baseThreshold, noise * 1.9 + 0.008);
+      } else if (calibrationSamplesRef.current.length) {
+        calibrationSamplesRef.current = [];
+      }
+      if (rms > thresholdRef.current) lastVoiceAtRef.current = Date.now();
+      const scaled = Math.min(1, rms * 6.2);
+      levelRef.current = levelRef.current * 0.7 + scaled * 0.3;
+      if (!speakingRef.current) applySpectrum(freq, "mic");
+
+      // Whisper-style engine: speech segments are cut with the same calibrated
+      // gate, then transcribed. TTS output is never recorded (echo guard).
+      if (recorderModeRef.current && !speakingRef.current) {
+        const now = performance.now();
+        const segment = segmentRef.current;
+        if (rms > thresholdRef.current) {
+          segment.lastVoiceAt = now;
+          if (!recorderRef.current) startRecorderSegment();
+        } else if (
+          recorderRef.current &&
+          now - segment.lastVoiceAt > 900 &&
+          now - segment.startedAt > 450
+        ) {
+          stopRecorderSegment();
+        }
+        if (recorderRef.current && now - segment.startedAt > 12_000) stopRecorderSegment();
+      }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    tick();
+    return true;
+  }, [applySpectrum, refreshMicDevices]);
 
   const emitTranscript = useCallback(
     (raw: string) => {
@@ -754,6 +960,7 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
 
       if (wake.matched) {
         armSession(true);
+        playWakeChime();
         onWakeRef.current?.();
         if (wake.command.length > 0) {
           setInterim("");
@@ -779,6 +986,64 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
     },
     [armSession, stopSpeaking]
   );
+
+  const transcribeBlob = useCallback(async (blob: Blob): Promise<{ ok: boolean; text?: string; message?: string }> => {
+    const current = settingsRef.current;
+    try {
+      const audio = await blobToBase64(blob);
+      if (window.mogAPI?.transcribeAudio) {
+        return await window.mogAPI.transcribeAudio({
+          baseUrl: current.sttBaseUrl,
+          apiKey: current.sttApiKey,
+          model: current.sttModel,
+          language: current.language,
+          mime: blob.type || "audio/webm",
+          audio,
+        });
+      }
+      // Browser build: direct request, no local bridge available.
+      const base = current.sttBaseUrl.trim().replace(/\/+$/, "");
+      if (!base) return { ok: false, message: "Konuşma servisi adresi boş." };
+      const url = /\/audio\/transcriptions$/.test(base) ? base : `${base}/audio/transcriptions`;
+      const form = new FormData();
+      form.append("file", blob, "mog-voice.webm");
+      form.append("model", current.sttModel.trim());
+      form.append("language", current.language.slice(0, 2));
+      form.append("response_format", "json");
+      const headers: Record<string, string> = {};
+      if (current.sttApiKey.trim()) headers.Authorization = `Bearer ${current.sttApiKey.trim()}`;
+      const response = await fetch(url, { method: "POST", headers, body: form });
+      if (!response.ok) {
+        return { ok: false, message: `Konuşma servisi ${response.status} döndürdü.` };
+      }
+      const data = (await response.json().catch(() => ({}))) as { text?: string };
+      const text = typeof data.text === "string" ? data.text.trim() : "";
+      return text ? { ok: true, text } : { ok: false, message: "Ses metne çevrilemedi." };
+    } catch {
+      return { ok: false, message: "Konuşma servisine ulaşılamadı." };
+    }
+  }, []);
+
+  transcribeAndEmitRef.current = (blob: Blob) => {
+    if (transcribingRef.current) return;
+    transcribingRef.current = true;
+    void (async () => {
+      try {
+        const result = await transcribeBlob(blob);
+        if (!result.ok || !result.text) {
+          if (Date.now() - sttErrorAtRef.current > 20_000) {
+            sttErrorAtRef.current = Date.now();
+            setVoiceError(result.message ?? "Ses metne çevrilemedi.");
+          }
+          return;
+        }
+        setInterim("");
+        emitTranscript(result.text);
+      } finally {
+        transcribingRef.current = false;
+      }
+    })();
+  };
 
   const ensureRecognition = useCallback(() => {
     if (recognitionRef.current) return recognitionRef.current;
@@ -859,7 +1124,17 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
       const code = event.error;
       if (code === "no-speech" || code === "aborted") return;
       if (code === "not-allowed" || code === "service-not-allowed") {
-        setVoiceError("Mikrofon izni verilmedi. Tarayıcı ayarlarından bu siteye mikrofon erişimi tanı.");
+        if (code === "service-not-allowed") {
+          // The engine exists but the vendor service is unavailable (typical
+          // for packaged Electron without Google keys).
+          wsBrokenRef.current = true;
+          setWsBroken(true);
+          setVoiceError(
+            "Tarayıcı konuşma servisi bu uygulamada kullanılamıyor. Ayarlar → Ses ve mikrofon bölümünden Whisper uyumlu motoru seç."
+          );
+        } else {
+          setVoiceError("Mikrofon izni verilmedi. Windows ayarlarından mikrofon erişimine izin ver.");
+        }
         listeningRef.current = false;
         manualStopRef.current = true;
         setListening(false);
@@ -875,6 +1150,21 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
         return;
       }
       if (code === "network") {
+        // Repeating this silently restarted the engine every ~600 ms, burned
+        // CPU and produced Chromium upload errors without ever working.
+        errorBurstRef.current += 1;
+        if (errorBurstRef.current >= 2) {
+          wsBrokenRef.current = true;
+          setWsBroken(true);
+          listeningRef.current = false;
+          manualStopRef.current = true;
+          setListening(false);
+          stopMicCapture();
+          setVoiceError(
+            "Tarayıcı konuşma motoru bu bilgisayarda çalışmıyor (Google konuşma servisi anahtarı yok). Ayarlar → Ses ve mikrofon → Konuşma tanıma motoru: Whisper API seçip servis adresini gir."
+          );
+          return;
+        }
         setVoiceError("Konuşma tanıma servisine ulaşılamadı. İnternet bağlantısını kontrol et.");
         return;
       }
@@ -889,9 +1179,16 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
         setListening(false);
         return;
       }
+      // Never busy-loop a dead engine.
+      if (wsBrokenRef.current || errorBurstRef.current >= 2) {
+        listeningRef.current = false;
+        setListening(false);
+        stopMicCapture();
+        return;
+      }
       if (restartTimerRef.current) window.clearTimeout(restartTimerRef.current);
       restartTimerRef.current = window.setTimeout(() => {
-        if (!listeningRef.current) return;
+        if (!listeningRef.current || wsBrokenRef.current) return;
         try {
           recognition.lang = settingsRef.current.language;
           applyRecognitionPhrases(recognition, settingsRef.current.wakeWord);
@@ -908,31 +1205,67 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
 
   const startListening = useCallback(async () => {
     setVoiceError("");
-    if (!settingsRef.current.micEnabled) {
+    if (listeningRef.current) return;
+    const current = settingsRef.current;
+    if (!current.micEnabled) {
       setVoiceError("Mikrofon Ayarlar'dan kapatılmış. Önce mikrofon erişimini aç.");
       return;
     }
-    if (!getRecognitionCtor()) {
-      setVoiceError("Bu tarayıcı konuşma tanımayı desteklemiyor. Chrome veya Edge'in güncel sürümünü kullan.");
+    const engine = resolveSttEngine(current);
+    if (engine === "none") {
+      setVoiceError(
+        current.sttEngine === "webspeech"
+          ? "Bu ortamda tarayıcı konuşma tanıma motoru yok. Ayarlar → Ses ve mikrofon → Konuşma tanıma motoru bölümünden Whisper uyumlu servisi seç."
+          : "Konuşma tanıma hazır değil. Ayarlar → Ses ve mikrofon bölümünde motoru seç, servis adresini gir ve ses gönderimine izin ver."
+      );
       return;
     }
-    if (listeningRef.current) return;
     manualStopRef.current = false;
-    const recognition = ensureRecognition();
-    if (!recognition) return;
     const captured = await startMicCapture();
-    if (!captured && !settingsRef.current.micEnabled) return;
-    try {
-      recognition.lang = settingsRef.current.language;
-      applyRecognitionPhrases(recognition, settingsRef.current.wakeWord);
-      recognition.start();
-      listeningRef.current = true;
-      setListening(true);
-    } catch {
-      setVoiceError("Mikrofon başlatılamadı. Sayfayı yenileyip tekrar dene.");
-      stopMicCapture();
+    if (!captured) return;
+    if (engine === "webspeech") {
+      const recognition = ensureRecognition();
+      if (!recognition) return;
+      try {
+        recognition.lang = current.language;
+        applyRecognitionPhrases(recognition, current.wakeWord);
+        recognition.start();
+        listeningRef.current = true;
+        setListening(true);
+      } catch {
+        setVoiceError("Mikrofon başlatılamadı. Sayfayı yenileyip tekrar dene.");
+        stopMicCapture();
+      }
+      return;
     }
+    // Whisper-style engine: the calibrated VAD loop cuts speech segments.
+    recorderModeRef.current = true;
+    listeningRef.current = true;
+    setListening(true);
   }, [ensureRecognition, startMicCapture, stopMicCapture]);
+
+  const startMicTest = useCallback(async () => {
+    if (micTestRef.current) return;
+    micTestRef.current = true;
+    if (streamRef.current) {
+      setMicTestActive(true);
+      void refreshMicDevices();
+      return;
+    }
+    const ok = await startMicCapture();
+    if (!ok) {
+      micTestRef.current = false;
+      setMicTestActive(false);
+      return;
+    }
+    setMicTestActive(true);
+  }, [refreshMicDevices, startMicCapture]);
+
+  const stopMicTest = useCallback(() => {
+    micTestRef.current = false;
+    setMicTestActive(false);
+    if (!listeningRef.current) stopMicCapture();
+  }, [stopMicCapture]);
 
   const toggleListening = useCallback(() => {
     if (listeningRef.current) stopListening();
@@ -951,6 +1284,23 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
     if (recognitionRef.current) recognitionRef.current.lang = settings.language;
   }, [settings.language]);
 
+  // Switching the microphone or recognition engine restarts an active session
+  // so the new device/settings take effect immediately.
+  useEffect(() => {
+    // A deliberate engine/device change clears previous failure state, so the
+    // user can retry Web Speech after enabling Whisper or another device.
+    wsBrokenRef.current = false;
+    errorBurstRef.current = 0;
+    setWsBroken(false);
+    if (!listeningRef.current) return;
+    stopListening();
+    const timer = window.setTimeout(() => {
+      void startListening();
+    }, 400);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.micDeviceId, settings.sttEngine]);
+
   useEffect(() => {
     return () => {
       listeningRef.current = false;
@@ -961,6 +1311,13 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
         /* noop */
       }
       streamRef.current?.getTracks().forEach((track) => track.stop());
+      discardRecorderRef.current = true;
+      try {
+        if (recorderRef.current && recorderRef.current.state !== "inactive") recorderRef.current.stop();
+      } catch {
+        /* noop */
+      }
+      recorderRef.current = null;
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       if (audioCtxRef.current) void audioCtxRef.current.close().catch(() => undefined);
       if (sessionTimerRef.current) window.clearTimeout(sessionTimerRef.current);
@@ -987,9 +1344,16 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
     bandsRef,
     thresholdRef,
     noiseFloorRef,
+    micDevices,
+    micTestActive,
+    sttEngineLabel,
+    sttResolved,
     startListening,
     stopListening,
     toggleListening,
+    startMicTest,
+    stopMicTest,
+    refreshMicDevices,
     speak,
     enqueueSpeech,
     stopSpeaking,

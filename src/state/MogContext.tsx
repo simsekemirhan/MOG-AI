@@ -43,6 +43,8 @@ const LOCAL_KEY_STORE = "mog.key.local.v1";
 const SESSION_KEY_STORE = "mog.key.session.v1";
 const TTS_LOCAL_KEY_STORE = "mog.tts.local.v1";
 const TTS_SESSION_KEY_STORE = "mog.tts.session.v1";
+const STT_LOCAL_KEY_STORE = "mog.stt.local.v1";
+const STT_SESSION_KEY_STORE = "mog.stt.session.v1";
 const HEADERS_SESSION_STORE = "mog.headers.session.v1";
 
 export interface ResearchViewState {
@@ -79,6 +81,7 @@ interface MogContextValue {
   clearChat: () => void;
   memories: MemoryItem[];
   addMemory: (text: string, category?: MemoryCategory) => void;
+  updateMemory: (id: string, text: string) => void;
   removeMemory: (id: string) => void;
   togglePinMemory: (id: string) => void;
   clearMemories: () => void;
@@ -140,6 +143,14 @@ function readStoredTtsKey(): string {
   }
 }
 
+function readStoredSttKey(): string {
+  try {
+    return sessionStorage.getItem(STT_SESSION_KEY_STORE) ?? localStorage.getItem(STT_LOCAL_KEY_STORE) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 function readStoredHeaders(): Record<string, string> {
   try {
     const raw = sessionStorage.getItem(HEADERS_SESSION_STORE);
@@ -168,6 +179,7 @@ function loadInitialSettings(): Settings {
     provider,
     apiKey: readStoredKey(),
     elevenApiKey: readStoredTtsKey(),
+    sttApiKey: readStoredSttKey(),
     customHeaders: stored.customHeaders && Object.keys(stored.customHeaders).length
       ? stored.customHeaders
       : readStoredHeaders(),
@@ -204,6 +216,9 @@ export function MogProvider({ children }: { children: ReactNode }) {
 
   const thinkingRef = useRef(false);
   const sendRef = useRef<(text: string) => void>(() => undefined);
+  // A new utterance that arrives while MOG is answering is queued instead of
+  // being silently dropped, so natural back-and-forth conversation keeps up.
+  const queuedMessageRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const memoriesRef = useRef(memories);
   memoriesRef.current = memories;
@@ -257,7 +272,7 @@ export function MogProvider({ children }: { children: ReactNode }) {
   };
 
   useEffect(() => {
-    const { apiKey, elevenApiKey, customHeaders, ...persisted } = settings;
+    const { apiKey, elevenApiKey, sttApiKey, customHeaders, ...persisted } = settings;
     saveJSON(STORAGE.settings, {
       ...persisted,
       customHeaders: settings.rememberKey ? customHeaders : {},
@@ -292,6 +307,18 @@ export function MogProvider({ children }: { children: ReactNode }) {
         localStorage.removeItem(TTS_LOCAL_KEY_STORE);
         sessionStorage.removeItem(TTS_SESSION_KEY_STORE);
       }
+      if (sttApiKey) {
+        if (settings.rememberKey) {
+          localStorage.setItem(STT_LOCAL_KEY_STORE, sttApiKey);
+          sessionStorage.removeItem(STT_SESSION_KEY_STORE);
+        } else {
+          sessionStorage.setItem(STT_SESSION_KEY_STORE, sttApiKey);
+          localStorage.removeItem(STT_LOCAL_KEY_STORE);
+        }
+      } else {
+        localStorage.removeItem(STT_LOCAL_KEY_STORE);
+        sessionStorage.removeItem(STT_SESSION_KEY_STORE);
+      }
     } catch {
       /* storage can be unavailable in hardened browser contexts */
     }
@@ -305,6 +332,11 @@ export function MogProvider({ children }: { children: ReactNode }) {
         void window.mogAPI.saveSecret("tts-key", elevenApiKey).catch(() => undefined);
       } else if (!elevenApiKey) {
         void window.mogAPI.deleteSecret?.("tts-key").catch(() => undefined);
+      }
+      if (sttApiKey && settings.rememberKey) {
+        void window.mogAPI.saveSecret("stt-key", sttApiKey).catch(() => undefined);
+      } else if (!sttApiKey) {
+        void window.mogAPI.deleteSecret?.("stt-key").catch(() => undefined);
       }
     }
   }, [settings]);
@@ -352,6 +384,8 @@ export function MogProvider({ children }: { children: ReactNode }) {
         if (window.mogAPI!.loadSecret) {
           const ttsKey = await window.mogAPI!.loadSecret("tts-key");
           if (active && ttsKey) setSettings((prev) => ({ ...prev, elevenApiKey: ttsKey }));
+          const sttKey = await window.mogAPI!.loadSecret("stt-key");
+          if (active && sttKey) setSettings((prev) => ({ ...prev, sttApiKey: sttKey }));
         }
         if (window.mogAPI!.loadMemory) {
           const data = await window.mogAPI!.loadMemory();
@@ -577,6 +611,15 @@ export function MogProvider({ children }: { children: ReactNode }) {
   };
 
   const removeMemory = (id: string) => setMemories((prev) => prev.filter((m) => m.id !== id));
+
+  const updateMemory = (id: string, text: string) => {
+    const clean = text.trim().slice(0, 200);
+    if (!clean) return;
+    setMemories((prev) =>
+      prev.map((memory) => (memory.id === id ? { ...memory, text: clean, at: Date.now() } : memory))
+    );
+    notify("Hafıza kaydı güncellendi.", "success");
+  };
 
   const togglePinMemory = (id: string) =>
     setMemories((prev) =>
@@ -1021,7 +1064,11 @@ export function MogProvider({ children }: { children: ReactNode }) {
 
   const sendMessage = async (raw: string) => {
     const text = raw.trim();
-    if (!text || thinkingRef.current) return;
+    if (!text) return;
+    if (thinkingRef.current) {
+      queuedMessageRef.current = text.slice(0, 2000);
+      return;
+    }
     thinkingRef.current = true;
 
     const userMessage: ChatMessage = { id: uid(), role: "user", content: text, at: Date.now() };
@@ -1197,6 +1244,13 @@ export function MogProvider({ children }: { children: ReactNode }) {
       } finally {
         thinkingRef.current = false;
         setThinking(false);
+        const queued = queuedMessageRef.current;
+        queuedMessageRef.current = null;
+        if (queued) {
+          window.setTimeout(() => {
+            void sendRef.current(queued);
+          }, 220);
+        }
       }
       return;
     }
@@ -1274,6 +1328,13 @@ export function MogProvider({ children }: { children: ReactNode }) {
     } finally {
       thinkingRef.current = false;
       setThinking(false);
+      const queued = queuedMessageRef.current;
+      queuedMessageRef.current = null;
+      if (queued) {
+        window.setTimeout(() => {
+          void sendRef.current(queued);
+        }, 220);
+      }
     }
   };
 
@@ -1287,9 +1348,11 @@ export function MogProvider({ children }: { children: ReactNode }) {
       Object.values(STORAGE).forEach((key) => localStorage.removeItem(key));
       sessionStorage.removeItem(SESSION_KEY_STORE);
       sessionStorage.removeItem(TTS_SESSION_KEY_STORE);
+      sessionStorage.removeItem(STT_SESSION_KEY_STORE);
       sessionStorage.removeItem(HEADERS_SESSION_STORE);
       localStorage.removeItem(LOCAL_KEY_STORE);
       localStorage.removeItem(TTS_LOCAL_KEY_STORE);
+      localStorage.removeItem(STT_LOCAL_KEY_STORE);
     } catch {
       /* noop */
     }
@@ -1302,6 +1365,7 @@ export function MogProvider({ children }: { children: ReactNode }) {
     if (window.mogAPI?.deleteSecret) {
       void window.mogAPI.deleteSecret("ai-key").catch(() => undefined);
       void window.mogAPI.deleteSecret("tts-key").catch(() => undefined);
+      void window.mogAPI.deleteSecret("stt-key").catch(() => undefined);
     }
     setSettings(DEFAULT_SETTINGS);
     setChat([createWelcomeMessage("tr-TR")]);
@@ -1328,6 +1392,7 @@ export function MogProvider({ children }: { children: ReactNode }) {
         clearChat,
         memories,
         addMemory,
+        updateMemory,
         removeMemory,
         togglePinMemory,
         clearMemories,

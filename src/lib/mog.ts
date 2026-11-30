@@ -7,6 +7,10 @@ export type TabId = "chat" | "research" | "control" | "files" | "memory" | "sett
 export type ProviderId = "evren" | "pollinations" | "airforce" | "deepseek" | "openai" | "ollama" | "custom";
 export type ReasoningEffort = "none" | "low" | "medium" | "high";
 export type TtsEngine = "system" | "elevenlabs" | "edge";
+// "auto": Web Speech when the runtime supports it, otherwise the opt-in
+// OpenAI-compatible transcription endpoint (packaged Electron has no Google
+// speech keys, so Web Speech alone is not enough on the desktop build).
+export type SttEngine = "auto" | "webspeech" | "openai";
 export type MessageRole = "user" | "assistant";
 export type MemoryCategory = "preference" | "fact" | "note";
 export type ServiceState = "online" | "offline" | "limited" | "unconfigured";
@@ -116,6 +120,8 @@ export interface LocalIndexStatus {
   indexed: number;
   folders: number;
   apps: number;
+  games?: number;
+  music?: number;
   roots: string[];
   exclusions: string[];
   lastScan: number | null;
@@ -129,6 +135,35 @@ export interface IndexQueryResult {
   message?: string;
   results: LocalIndexEntry[];
   total?: number;
+}
+
+export interface SttResult {
+  ok: boolean;
+  text?: string;
+  message?: string;
+}
+
+export interface UsageInsight {
+  name: string;
+  label?: string;
+  seconds: number;
+  days: number;
+  lastAt: number;
+}
+
+export interface UsageReport {
+  enabled: boolean;
+  backend?: string;
+  updatedAt?: number;
+  insights: UsageInsight[];
+  note?: string;
+}
+
+export interface GameEntry {
+  name: string;
+  source: "steam" | "epic" | "manual";
+  id?: string;
+  installDir?: string;
 }
 
 export interface MogBridge {
@@ -198,6 +233,25 @@ export interface MogBridge {
   indexStop?: () => Promise<BridgeResult>;
   getAutoStart?: () => Promise<{ ok: boolean; enabled: boolean; supported: boolean; message?: string }>;
   setAutoStart?: (enabled: boolean) => Promise<BridgeResult & { enabled?: boolean }>;
+
+  // Speech-to-text bridge (opt-in, user-provided OpenAI-compatible endpoint).
+  transcribeAudio?: (payload: {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    language?: string;
+    mime?: string;
+    audio: string;
+  }) => Promise<SttResult>;
+
+  // Local, opt-in usage insights (process sampling stays on this machine).
+  getUsageInsights?: () => Promise<UsageReport>;
+  resetUsage?: () => Promise<BridgeResult>;
+  setUsageLearning?: (enabled: boolean) => Promise<BridgeResult & { enabled?: boolean }>;
+
+  // Installed Steam/Epic games discovered from local manifests.
+  listGames?: (query?: string) => Promise<{ ok: boolean; games: GameEntry[] }>;
+  openGame?: (name: string) => Promise<BridgeResult & { name?: string; source?: string }>;
 }
 
 export interface SpeechRecognitionLike {
@@ -256,8 +310,14 @@ export interface Settings {
   micEnabled: boolean;
   autoStartListening: boolean;
   micSensitivity: number;
+  micDeviceId: string;
   echoCancellation: boolean;
   noiseSuppression: boolean;
+  sttEngine: SttEngine;
+  sttBaseUrl: string;
+  sttModel: string;
+  sttApiKey: string;
+  sttConsent: boolean;
   autoLaunch: boolean;
   indexEnabled: boolean;
   indexRoots: string[];
@@ -268,6 +328,7 @@ export interface Settings {
   performanceMode: boolean;
   panelOpen: boolean;
   memoryEnabled: boolean;
+  usageLearning: boolean;
   internetResearch: boolean;
   alwaysOnTop: boolean;
   userName: string;
@@ -381,8 +442,14 @@ export const DEFAULT_SETTINGS: Settings = {
   micEnabled: true,
   autoStartListening: true,
   micSensitivity: 58,
+  micDeviceId: "",
   echoCancellation: true,
   noiseSuppression: true,
+  sttEngine: "auto",
+  sttBaseUrl: "https://api.openai.com/v1",
+  sttModel: "whisper-1",
+  sttApiKey: "",
+  sttConsent: false,
   autoLaunch: false,
   indexEnabled: true,
   indexRoots: [],
@@ -393,6 +460,7 @@ export const DEFAULT_SETTINGS: Settings = {
   performanceMode: false,
   panelOpen: true,
   memoryEnabled: true,
+  usageLearning: false,
   internetResearch: true,
   alwaysOnTop: true,
   userName: "",

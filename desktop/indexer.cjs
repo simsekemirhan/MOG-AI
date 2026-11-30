@@ -135,6 +135,108 @@ function windowsAppsRoot() {
 }
 
 const CLI_HOSTS = /^(cmd|powershell|pwsh|wt|windowsterminal|bash|wsl|conhost|ubuntu|kali|debian|python|node|npm|winget|install|uninstall)/i;
+const AUDIO_EXTENSIONS = new Set(["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "aiff", "alac"]);
+
+function readSmallText(file, maxBytes = 2 * 1024 * 1024) {
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > maxBytes) return "";
+    return fs.readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/* Steam libraries are discovered from the launcher's own manifest files.
+ * Only library paths and app names are read; no game files are touched. */
+function steamLibraries() {
+  const candidates = [
+    process.env["ProgramFiles(x86)"] ? path.join(process.env["ProgramFiles(x86)"], "Steam") : "",
+    process.env.ProgramFiles ? path.join(process.env.ProgramFiles, "Steam") : "",
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, "Programs", "Steam") : "",
+  ].filter(Boolean);
+  const libraries = new Set();
+  for (const root of candidates) {
+    let exists = false;
+    try {
+      exists = fs.statSync(root).isDirectory();
+    } catch {
+      exists = false;
+    }
+    if (!exists) continue;
+    libraries.add(root);
+    const vdf = readSmallText(path.join(root, "steamapps", "libraryfolders.vdf"));
+    for (const match of vdf.matchAll(/"path"\s+"([^"]+)"/gi)) {
+      const folder = match[1].replace(/\\\\/g, "\\");
+      try {
+        if (fs.statSync(folder).isDirectory()) libraries.add(folder);
+      } catch {
+        /* removed drive */
+      }
+    }
+  }
+  return [...libraries];
+}
+
+function steamGames() {
+  const games = [];
+  if (process.platform !== "win32") return games;
+  for (const library of steamLibraries()) {
+    const appsDir = path.join(library, "steamapps");
+    let names;
+    try {
+      names = fs.readdirSync(appsDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const dirent of names) {
+      if (!dirent.isFile() || !/^appmanifest_\d+\.acf$/i.test(dirent.name)) continue;
+      const raw = readSmallText(path.join(appsDir, dirent.name), 256 * 1024);
+      const id = /"appid"\s+"(\d+)"/i.exec(raw)?.[1];
+      const name = /"name"\s+"([^"]+)"/i.exec(raw)?.[1];
+      if (!id || !name) continue;
+      if (isSensitiveName(name)) continue;
+      games.push({
+        name: name.replace(/\\"/g, '"').slice(0, 120),
+        source: "steam",
+        id,
+        installDir: /"installdir"\s+"([^"]+)"/i.exec(raw)?.[1],
+      });
+    }
+  }
+  return games;
+}
+
+function epicGames() {
+  const games = [];
+  if (process.platform !== "win32") return games;
+  const manifestDir = process.env.ProgramData
+    ? path.join(process.env.ProgramData, "Epic", "EpicGamesLauncher", "Data", "Manifests")
+    : "";
+  if (!manifestDir) return games;
+  let names;
+  try {
+    names = fs.readdirSync(manifestDir, { withFileTypes: true });
+  } catch {
+    return games;
+  }
+  for (const dirent of names) {
+    if (!dirent.isFile() || !/\.item$/i.test(dirent.name)) continue;
+    const raw = readSmallText(path.join(manifestDir, dirent.name), 512 * 1024);
+    if (!raw) continue;
+    try {
+      const item = JSON.parse(raw);
+      const name = String(item?.DisplayName || "").trim();
+      const appName = String(item?.AppName || "").trim();
+      if (!name || !appName || isSensitiveName(name)) continue;
+      games.push({ name: name.slice(0, 120), source: "epic", id: appName, installDir: item?.InstallLocation });
+    } catch {
+      /* broken manifest */
+    }
+  }
+  return games;
+}
+
 
 function windowsAliasApps() {
   const root = windowsAppsRoot();
@@ -245,6 +347,8 @@ class LocalIndexer {
     this.note = "";
     this.shortcutCache = null;
     this.shortcutCacheAt = 0;
+    this.gameCache = null;
+    this.gameCacheAt = 0;
     this.loadCache();
   }
 
@@ -736,6 +840,70 @@ class LocalIndexer {
     return ranked.slice(0, Math.max(1, Math.min(20, limit)));
   }
 
+  /* Installed games: Steam + Epic launcher manifests (local metadata only). */
+  installedGames(maxAgeMs = 300_000) {
+    if (this.gameCache && Date.now() - this.gameCacheAt < maxAgeMs) return this.gameCache;
+    if (process.platform !== "win32") {
+      this.gameCache = [];
+      this.gameCacheAt = Date.now();
+      return this.gameCache;
+    }
+    const merged = new Map();
+    for (const game of [...steamGames(), ...epicGames()]) {
+      const key = normalizeForMatch(game.name);
+      if (!key || merged.has(key)) continue;
+      merged.set(key, game);
+    }
+    this.gameCache = [...merged.values()].sort((a, b) => a.name.localeCompare(b.name, "tr"));
+    this.gameCacheAt = Date.now();
+    return this.gameCache;
+  }
+
+  findGame(rawQuery, limit = 6) {
+    const query = normalizeForMatch(rawQuery);
+    if (!query) return [];
+    const tokens = query.split(" ").filter(Boolean);
+    const scored = [];
+    for (const game of this.installedGames()) {
+      const name = normalizeForMatch(game.name);
+      let score = 0;
+      if (name === query) score = 1000;
+      else if (name.startsWith(query)) score = 780;
+      else if (name.includes(query)) score = 620;
+      else if (query.includes(name) && name.length >= 3) score = 520;
+      if (!score) {
+        const hits = tokens.filter((token) => token.length > 1 && name.includes(token)).length;
+        if (hits === tokens.length) score = 300;
+        else if (hits > 0) score = 140 + (hits / tokens.length) * 80;
+      }
+      if (score) scored.push({ ...game, score });
+    }
+    return scored
+      .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, "tr"))
+      .slice(0, Math.max(1, Math.min(20, limit)));
+  }
+
+  async openGame(rawQuery) {
+    const query = String(rawQuery || "").trim();
+    if (!query) return { ok: false, message: "Oyun adı boş." };
+    if (process.platform !== "win32") return { ok: false, message: "Oyun başlatma Windows'ta kullanılabilir." };
+    const game = this.findGame(query, 1)[0];
+    if (!game) {
+      return { ok: false, message: `“${query}” kurulu Steam/Epic oyunları arasında bulunamadı.` };
+    }
+    // Launcher URIs keep Windows in charge of the executable: no shell command.
+    const uri =
+      game.source === "steam"
+        ? `steam://rungameid/${game.id}`
+        : `com.epicgames.launcher://apps/${encodeURIComponent(game.id)}?action=launch&silent=true`;
+    try {
+      await shellExternal(uri);
+      return { ok: true, message: `${game.name} başlatılıyor.`, name: game.name, source: game.source };
+    } catch {
+      return { ok: false, message: `${game.name} başlatılamadı. Launcher'ın kurulu olduğunu kontrol et.` };
+    }
+  }
+
   async openInstalledApp(rawQuery) {
     const query = String(rawQuery || "").trim();
     if (!query) return { ok: false, message: "Uygulama adı boş." };
@@ -744,6 +912,9 @@ class LocalIndexer {
     }
     const matches = this.findInstalledApp(query, 5);
     if (!matches.length) {
+      // "Valorant'ı aç" gibi oyun komutları launcher manifestlerinden çözülür.
+      const game = this.findGame(query, 1)[0];
+      if (game) return this.openGame(game.name);
       return {
         ok: false,
         message: `“${query}” için Başlat menüsünde kısayol bulunamadı. Uygulamanın kurulu olduğundan emin ol.`,
@@ -773,6 +944,8 @@ class LocalIndexer {
       indexed: this.entries.length,
       folders: this.entries.filter((entry) => entry.kind === "folder").length,
       apps: this.entries.filter((entry) => entry.kind === "app").length,
+      games: this.installedGames().length,
+      music: this.entries.filter((entry) => entry.kind === "file" && AUDIO_EXTENSIONS.has(entry.ext || "")).length,
       roots: [...this.roots],
       exclusions: [...this.exclusions],
       lastScan: this.lastScan,
@@ -905,11 +1078,15 @@ class LocalIndexer {
 let shellOpen = async () => "Masaüstü köprüsü yapılandırılmadı.";
 let shellReveal = () => undefined;
 let shellTrash = async () => undefined;
+let shellExternal = async () => {
+  throw new Error("Masaüstü köprüsü yapılandırılmadı.");
+};
 
 function setPlatformHelpers(helpers) {
   if (helpers?.openPath) shellOpen = helpers.openPath;
   if (helpers?.showItemInFolder) shellReveal = helpers.showItemInFolder;
   if (helpers?.trashItem) shellTrash = helpers.trashItem;
+  if (helpers?.openExternal) shellExternal = helpers.openExternal;
 }
 
 module.exports = {
@@ -918,4 +1095,6 @@ module.exports = {
   defaultRoots,
   DEFAULT_EXCLUSIONS,
   isSensitiveName,
+  steamGames,
+  epicGames,
 };

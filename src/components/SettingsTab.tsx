@@ -83,9 +83,9 @@ export function SettingsTab() {
     setMicEnabled,
   } = useMog();
   const [showKey, setShowKey] = useState(false);
+  const [showSttKey, setShowSttKey] = useState(false);
   const [test, setTest] = useState<TestState>({ status: "idle" });
   const [confirmReset, setConfirmReset] = useState(false);
-  const [micTesting, setMicTesting] = useState(false);
   const [headerName, setHeaderName] = useState("");
   const [headerValue, setHeaderValue] = useState("");
   const [newExclusion, setNewExclusion] = useState("");
@@ -154,8 +154,12 @@ export function SettingsTab() {
   }, [settings.provider, settings.baseUrl, settings.customHeaders]);
 
   useEffect(() => {
-    setMicTesting(voice.listening);
-  }, [voice.listening]);
+    if (!voice.micTestActive) return;
+    const stop = () => voice.stopMicTest();
+    window.addEventListener("beforeunload", stop);
+    return () => window.removeEventListener("beforeunload", stop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voice.micTestActive]);
 
   const runTest = async () => {
     if (test.status === "testing") return;
@@ -642,7 +646,23 @@ export function SettingsTab() {
               “Kendini kapat” dediğinde MOG mikrofonu tamamen bırakır. Bu anahtar, tepsi menüsü veya klavyeden
               <code className="mx-1 text-zinc-500">Ctrl+Shift+M</code> ile tekrar açabilirsin.
             </p>
-            <div className="flex gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                onClick={() => {
+                  if (voice.micTestActive) voice.stopMicTest();
+                  else void voice.startMicTest();
+                }}
+                disabled={!settings.micEnabled}
+                className={cn(
+                  "flex items-center justify-center gap-1.5 rounded-lg border px-1.5 py-1.5 text-[9px] font-medium transition",
+                  voice.micTestActive
+                    ? "border-emerald-400/35 bg-emerald-400/10 text-emerald-200"
+                    : "border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:border-emerald-400/25 disabled:cursor-not-allowed disabled:text-zinc-600"
+                )}
+              >
+                {voice.micTestActive ? <MicOff className="h-3 w-3" /> : <Gauge className="h-3 w-3" />}
+                {voice.micTestActive ? "Testi bitir" : "Mikrofon testi"}
+              </button>
               <button
                 onClick={() => {
                   if (voice.listening) voice.stopListening();
@@ -650,14 +670,14 @@ export function SettingsTab() {
                 }}
                 disabled={!settings.micEnabled || !voice.supported}
                 className={cn(
-                  "flex flex-1 items-center justify-center gap-1.5 rounded-lg border py-1.5 text-[9.5px] font-medium transition",
+                  "flex items-center justify-center gap-1.5 rounded-lg border px-1.5 py-1.5 text-[9px] font-medium transition",
                   voice.listening
                     ? "border-mog-500/35 bg-mog-500/10 text-mog-300"
                     : "border-white/[0.08] bg-white/[0.03] text-zinc-300 hover:border-mog-500/25 disabled:cursor-not-allowed disabled:text-zinc-600"
                 )}
               >
                 {voice.listening ? <MicOff className="h-3 w-3" /> : <Mic className="h-3 w-3" />}
-                {micTesting ? "Mikrofonu kapat" : "Mikrofonu test et"}
+                {voice.listening ? "Dinlemeyi durdur" : "Dinlemeyi başlat"}
               </button>
               <button
                 onClick={() => {
@@ -665,16 +685,188 @@ export function SettingsTab() {
                   else voice.speak(sample);
                 }}
                 disabled={!settings.ttsEnabled}
-                className="flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1.5 text-[9.5px] text-zinc-300 transition hover:border-mog-500/25 disabled:cursor-not-allowed disabled:text-zinc-600"
+                className="flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-1.5 py-1.5 text-[9px] text-zinc-300 transition hover:border-mog-500/25 disabled:cursor-not-allowed disabled:text-zinc-600"
               >
                 {voice.speaking ? <Square className="h-2.5 w-2.5 fill-current" /> : <Play className="h-3 w-3" />}
                 {voice.speaking ? "Durdur" : "Önizle"}
               </button>
             </div>
+            <div className="mt-2 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[9.5px] text-zinc-400">Mikrofon cihazı</span>
+                <button
+                  onClick={() => void voice.refreshMicDevices()}
+                  className="flex items-center gap-1 font-mono-ui text-[7px] uppercase tracking-[0.08em] text-zinc-500 transition hover:text-zinc-200"
+                >
+                  <RefreshCw className="h-2.5 w-2.5" /> yenile
+                </button>
+              </div>
+              <div className="relative">
+                <select
+                  value={settings.micDeviceId}
+                  onChange={(event) => updateSettings({ micDeviceId: event.target.value })}
+                  className={cn(inputClass, "appearance-none pr-7 text-[10px]")}
+                  aria-label="Mikrofon cihazı seç"
+                >
+                  <option value="">Windows varsayılan mikrofonu</option>
+                  {voice.micDevices.map((device) => (
+                    <option key={device.deviceId || device.label} value={device.deviceId}>
+                      {device.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-zinc-500" />
+              </div>
+              <p className="text-[7.5px] leading-relaxed text-zinc-600">
+                {voice.micDevices.length
+                  ? `${voice.micDevices.length} ses girişi bulundu. Cihaz adları mikrofon izni verildikten sonra dolar.`
+                  : "Ses girişleri henüz listelenmedi. “Mikrofon testi”ne basıp Windows izin istemini onayla."}
+              </p>
+            </div>
             {voice.voiceError ? (
               <p className="rounded border border-amber-400/15 bg-amber-400/[0.04] px-2 py-1.5 text-[8.5px] leading-relaxed text-amber-200/70">
                 {voice.voiceError}
               </p>
+            ) : null}
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-white/[0.065] bg-white/[0.018] p-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10.5px] text-zinc-300">Konuşma tanıma motoru</p>
+                <p className="mt-0.5 text-[8px] text-zinc-600">{voice.sttEngineLabel}</p>
+              </div>
+              <span
+                className={cn(
+                  "shrink-0 rounded border px-1.5 py-0.5 font-mono-ui text-[6.5px] uppercase tracking-[0.08em]",
+                  voice.sttResolved === "none"
+                    ? "border-amber-400/20 bg-amber-400/[0.05] text-amber-300/70"
+                    : "border-emerald-400/20 bg-emerald-400/[0.05] text-emerald-300/70"
+                )}
+              >
+                {voice.sttResolved === "none" ? "hazır değil" : "hazır"}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: "auto" as const, label: "Otomatik" },
+                  { id: "webspeech" as const, label: "Web Speech" },
+                  { id: "openai" as const, label: "Whisper API" },
+                ]
+              ).map((option) => (
+                <button
+                  key={option.id}
+                  onClick={() => updateSettings({ sttEngine: option.id })}
+                  className={cn(
+                    "rounded-lg border py-1.5 text-[9px] font-medium transition",
+                    settings.sttEngine === option.id
+                      ? "border-mog-500/40 bg-mog-500/[0.08] text-mog-200"
+                      : "border-white/[0.06] bg-white/[0.018] text-zinc-400 hover:border-white/[0.12]"
+                  )}
+                  aria-pressed={settings.sttEngine === option.id}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-[7.5px] leading-relaxed text-zinc-600">
+              Windows EXE içinde Google konuşma anahtarı yoktur; “Otomatik” modu bu yüzden Whisper uyumlu servise düşer.
+              Tarayıcı sürümünde Web Speech kullanılır.
+            </p>
+            {settings.sttEngine !== "webspeech" ? (
+              <div className="space-y-2 rounded-lg border border-white/[0.05] bg-black/20 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono-ui text-[7px] uppercase tracking-[0.1em] text-zinc-600">whisper köprüsü</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const base = settings.baseUrl.trim().replace(/\/+$/, "");
+                      const host = (() => {
+                        try {
+                          return new URL(base).hostname;
+                        } catch {
+                          return "";
+                        }
+                      })();
+                      const known = /(^|\.)openai\.com$/.test(host) || /(^|\.)deepseek\.com$/.test(host);
+                      updateSettings({
+                        sttBaseUrl: base || settings.sttBaseUrl,
+                        sttModel: known ? "whisper-1" : settings.sttModel,
+                        sttApiKey: settings.apiKey || settings.sttApiKey,
+                      });
+                      notify(
+                        known
+                          ? "Sağlayıcı adresi ve anahtarı konuşma motoruna kopyalandı."
+                          : "AI sağlayıcı adresi kopyalandı; ses modeli sunucuda yoksa modeli elle değiştir.",
+                        "info"
+                      );
+                    }}
+                    className="rounded border border-white/[0.08] px-1.5 py-0.5 font-mono-ui text-[6.5px] uppercase tracking-[0.08em] text-zinc-500 transition hover:text-zinc-200"
+                  >
+                    AI sağlayıcımdan doldur
+                  </button>
+                </div>
+                <Field label="Servis adresi" hint="OpenAI uyumlu">
+                  <input
+                    value={settings.sttBaseUrl}
+                    onChange={(event) => updateSettings({ sttBaseUrl: event.target.value })}
+                    placeholder="https://api.openai.com/v1"
+                    className={cn(inputClass, "font-mono-ui text-[9.5px]")}
+                    spellCheck={false}
+                    aria-label="Konuşma tanıma servis adresi"
+                  />
+                </Field>
+                <Field label="Model" hint="whisper-1 / gpt-4o-mini-transcribe">
+                  <input
+                    value={settings.sttModel}
+                    onChange={(event) => updateSettings({ sttModel: event.target.value })}
+                    placeholder="whisper-1"
+                    className={cn(inputClass, "font-mono-ui text-[9.5px]")}
+                    spellCheck={false}
+                    aria-label="Konuşma tanıma modeli"
+                  />
+                </Field>
+                <Field label="API anahtarı" hint="yerel kasada saklanır">
+                  <div className="relative">
+                    <input
+                      type={showSttKey ? "text" : "password"}
+                      value={settings.sttApiKey}
+                      onChange={(event) => updateSettings({ sttApiKey: event.target.value })}
+                      placeholder="sk-… (yerel servislerde boş bırak)"
+                      className={cn(inputClass, "pr-8 font-mono-ui text-[9.5px]")}
+                      autoComplete="off"
+                      spellCheck={false}
+                      aria-label="Konuşma tanıma API anahtarı"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSttKey((value) => !value)}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-500 hover:text-zinc-200"
+                      aria-label={showSttKey ? "Anahtarı gizle" : "Anahtarı göster"}
+                    >
+                      {showSttKey ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                    </button>
+                  </div>
+                </Field>
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-[9.5px] text-zinc-300">Sesimi bu servise gönder</p>
+                    <p className="mt-0.5 text-[7.5px] leading-relaxed text-zinc-600">
+                      Onay vermeden hiçbir ses parçası cihazdan çıkmaz. Kayıtlar diske yazılmaz.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={settings.sttConsent}
+                    onChange={(next) => updateSettings({ sttConsent: next })}
+                    label="Ses gönderimine izin ver"
+                  />
+                </div>
+                <p className="text-[7.5px] leading-relaxed text-zinc-700">
+                  Ücretsiz yerel seçenek: Ollama yanında bir whisper.cpp / faster-whisper sunucusu çalıştırıp
+                  <code className="mx-1 text-zinc-500">http://127.0.0.1:port/v1</code> adresini gir.
+                </p>
+              </div>
             ) : null}
           </div>
 
@@ -1278,6 +1470,34 @@ export function SettingsTab() {
               <p className="mt-0.5 text-[8px] text-zinc-600">{memories.length} kayıt · {bridge ? "SQLite köprüsü" : "yerel tarayıcı"}</p>
             </div>
             <Switch checked={settings.memoryEnabled} onChange={(next) => updateSettings({ memoryEnabled: next })} label="Hafızayı aç" />
+          </div>
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-white/[0.018] px-3 py-2.5">
+            <div>
+              <p className="text-[10px] text-zinc-300">Kullanım öğrenimi</p>
+              <p className="mt-0.5 text-[8px] leading-relaxed text-zinc-600">
+                İzin verdiğin pencerelerden ilgi alanlarını öğrenir. Dosya, mesaj ve tuş kaydı okunmaz.
+              </p>
+            </div>
+            <Switch
+              checked={settings.usageLearning}
+              onChange={(next) => {
+                updateSettings({ usageLearning: next });
+                if (!window.mogAPI?.setUsageLearning) {
+                  notify("Kullanım öğrenimi yalnızca masaüstü uygulamasında çalışır.", "info");
+                  return;
+                }
+                void window.mogAPI
+                  .setUsageLearning(next)
+                  .then((result) =>
+                    notify(
+                      result.message ?? (next ? "Kullanım öğrenimi açıldı." : "Kullanım öğrenimi kapatıldı."),
+                      result.ok ? "success" : "error"
+                    )
+                  )
+                  .catch(() => notify("Kullanım öğrenimi ayarlanamadı.", "error"));
+              }}
+              label="Kullanım öğrenimini aç"
+            />
           </div>
           <div className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-white/[0.018] px-3 py-2.5">
             <div>

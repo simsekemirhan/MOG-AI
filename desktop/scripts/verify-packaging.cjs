@@ -85,6 +85,8 @@ const desktopRequired = [
   ["desktop/local-server.cjs", "Yerel servis"],
   ["desktop/indexer.cjs", "Dosya indeksi"],
   ["desktop/edge-tts.cjs", "Edge nöral ses"],
+  ["desktop/stt.cjs", "Konuşma tanıma köprüsü"],
+  ["desktop/usage.cjs", "Yerel kullanım öğrenimi"],
   ["desktop/scripts/set-volume.ps1", "Ses seviyesi betiği"],
   ["desktop/scripts/make-icon.cjs", "İkon üretici"],
   ["desktop/scripts/make-installer-assets.cjs", "NSIS görsel üretici"],

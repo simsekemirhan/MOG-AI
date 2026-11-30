@@ -65,6 +65,8 @@ const REQUIRED_ASAR = [
   "local-server.cjs",
   "indexer.cjs",
   "edge-tts.cjs",
+  "stt.cjs",
+  "usage.cjs",
   "package.json",
 ];
 const REQUIRED_RESOURCES = [

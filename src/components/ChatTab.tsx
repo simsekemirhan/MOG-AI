@@ -149,6 +149,22 @@ export function ChatTab() {
                 </div>
                 <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-mog-400" />
               </button>
+            ) : voice.sttResolved === "none" ? (
+              <button
+                onClick={() => setTab("settings")}
+                className="mt-4 flex w-full items-center justify-between gap-3 rounded-xl border border-amber-400/20 bg-amber-400/[0.045] p-3 text-left transition hover:border-amber-400/35"
+              >
+                <div className="flex items-start gap-2">
+                  <Mic className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300/80" />
+                  <p className="text-[10.5px] leading-relaxed text-amber-100/80">
+                    Sesli sohbet için konuşma tanıma motorunu seç. Windows EXE içinde Web Speech anahtarı yok; Whisper
+                    uyumlu bir servis adresi girip ses gönderimine izin ver.
+                  </p>
+                </div>
+                <span className="shrink-0 rounded bg-amber-400/15 px-2 py-1 font-mono-ui text-[7.5px] uppercase tracking-[0.08em] text-amber-200/90">
+                  ayarla
+                </span>
+              </button>
             ) : settings.autoStartListening && voice.supported && !voice.listening ? (
               <button
                 onClick={() => void voice.startListening()}

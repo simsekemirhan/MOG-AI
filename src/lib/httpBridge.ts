@@ -14,6 +14,9 @@ import type {
   MemoryItem,
   MogBridge,
   SystemStats,
+  GameEntry,
+  SttResult,
+  UsageReport,
 } from "@/lib/mog";
 
 const MOG_LOCAL_PORT = 47821;
@@ -153,7 +156,7 @@ function createHttpBridge(base: string, token: string): MogBridge {
   };
 
   const bridge: MogBridge = {
-    version: "3.2.0",
+    version: "3.3.0",
     isDesktop: true,
     transport: "local-http",
 
@@ -294,6 +297,21 @@ function createHttpBridge(base: string, token: string): MogBridge {
 
     getAutoStart: () => call<{ ok: boolean; enabled: boolean; supported: boolean; message?: string }>("/api/autostart"),
     setAutoStart: (enabled) => post<BridgeResult & { enabled?: boolean }>("/api/autostart", { enabled }),
+
+    transcribeAudio: (payload) => post<SttResult>("/api/stt", payload, 45_000),
+
+    getUsageInsights: async () => {
+      const report = await call<UsageReport & { ok?: boolean; message?: string }>("/api/usage");
+      return report.ok === false
+        ? { enabled: false, insights: [], note: report.message ?? "Kullanım öğrenimi masaüstü uygulamasında çalışır." }
+        : { ...report, insights: Array.isArray(report.insights) ? report.insights : [] };
+    },
+    setUsageLearning: (enabled) => post<BridgeResult & { enabled?: boolean }>("/api/usage/configure", { enabled }),
+    resetUsage: () => call<BridgeResult>("/api/usage", { method: "DELETE" }),
+
+    listGames: (query) =>
+      call<{ ok: boolean; games: GameEntry[] }>(`/api/games${query ? `?q=${encodeURIComponent(query)}` : ""}`),
+    openGame: (name) => post<BridgeResult & { name?: string; source?: string }>("/api/open-game", { name }),
   };
 
   // Touch the index endpoint once so the server starts its watchers.

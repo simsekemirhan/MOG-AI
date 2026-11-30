@@ -62,6 +62,25 @@ async function health(port) {
 
     const stats = await (await fetch("http://127.0.0.1:47821/api/stats", { headers: auth })).json();
     check("sistem telemetrisi", Number.isFinite(stats.cpu), `CPU %${Math.round(stats.cpu)}`);
+
+    // 3.3: yeni yetenekler canlı süreçte doğrulanır.
+    const caps = await (await fetch("http://127.0.0.1:47821/api/capabilities", { headers: auth })).json();
+    check("yeni yetenekler (stt/games/usage)", caps.stt === true && caps.games === true && caps.usage === true, `v${caps.version}`);
+
+    const games = await (await fetch("http://127.0.0.1:47821/api/games", { headers: auth })).json();
+    check("kurulu oyun indeksi", Array.isArray(games.games), `${games.games?.length ?? 0} oyun`);
+
+    const usage = await (await fetch("http://127.0.0.1:47821/api/usage", { headers: auth })).json();
+    check("kullanım raporu ucu", usage.ok === true && Array.isArray(usage.insights), `${usage.insights?.length ?? 0} kayıt · açık=${usage.enabled}`);
+
+    const sttReject = await (
+      await fetch("http://127.0.0.1:47821/api/stt", {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ baseUrl: "http://example.com/v1", model: "whisper-1", audio: "AAAA" }),
+      })
+    ).json();
+    check("stt güvenlik reddi", sttReject.ok === false, sttReject.message);
   } catch (error) {
     console.error(`✖ smoke test hatası: ${error.message}`);
     failures += 1;

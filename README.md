@@ -1,8 +1,18 @@
-# MOG AI — Kişisel Yapay Zekâ Asistanı (v3.2)
+# MOG AI — Kişisel Yapay Zekâ Asistanı (v3.3)
 
 MOG, Windows masaüstünde **bağımsız Electron uygulaması** olarak çalışan; sesli/yazılı sohbet eden, konuşurken yüzü ve ağzı sesle senkronize hareket eden, gerçek internet kaynaklarıyla araştırma yapan, bilgisayarındaki uygulamaları ve izin verdiğin dosyaları tanıyan JARVIS tarzı bir kişisel asistandır.
 
-**v3.2 yenilikleri (bu sürüm):**
+**v3.3 yenilikleri (bu sürüm):**
+- **Mikrofon düzeltmesi (kök neden):** Ses izni artık **her zaman** ana pencere için de tanımlı (`allowAudioPermissions` → `session.defaultSession`); yalnızca MOG'un kendi kaynaklarına ses izni verilir, kamera reddedilir. Eskiden izin yalnızca arka plan ses penceresi açıldığında kuruluyordu.
+- **Paketlenmiş EXE'de konuşma tanıma:** Resmî Electron dağıtımında Google Web Speech anahtarı yoktur, bu yüzden mikrofon düğmesi sessizce kilitlenebiliyordu. Yeni **Whisper uyumlu STT köprüsü** (`desktop/stt.cjs`, onaylı OpenAI uyumlu `/audio/transcriptions`) ile sesli sohbet EXE'de de çalışır. Motor seçimi: Otomatik / Web Speech / Whisper API.
+- **Mikrofon ayarları:** cihaz seçimi (`enumerateDevices`), hassasiyet, bağımsız **mikrofon testi** ve canlı ses seviyesi göstergesi (eşik çizgili).
+- **Doğal sohbet:** MOG yanıtlarken söylediklerin sıraya alınır ve yanıt bitince otomatik işlenir; "MOG" uyandırması her iki motorda da çalışır, yankı/yankı kesme korunur.
+- **Bilgisayar kontrolü:** Steam (`libraryfolders.vdf` + `appmanifest_*.acf`) ve Epic manifestlerinden kurulu oyunlar indekslenir; "Valorant'ı aç" gibi komutlar `steam://` / Epic launcher URI'siyle başlatılır. İndeks durumu oyun ve müzik sayılarını da bildirir.
+- **Akıllı hafıza (isteğe bağlı):** Yalnızca **görünür penceresi olan** uygulamalar sayılarak ilgi alanları öğrenilir (servisler elenir, pencere başlıkları saklanmaz). Varsayılan kapalı; Hafıza sekmesinde görüntülenir, `+` ile onayınla kalıcı hafızaya eklenir, tek düğmeyle silinir. Hafıza kayıtları artık düzenlenebilir.
+- **Güvenlik:** STT https dışı adresleri, kimlik bilgili URL'leri, özel ağ SSRF'ini ve 8 MB üzeri sesi reddeder; anahtarlar Windows kasasında; riskli işlemler onay ister.
+- **Performans:** Kullanım örneklemesi dakikada bir ve `Get-Process` (~0,5 s); eski `tasklist /v` yolu 15 s sürüyordu. Öğrenme kapalıyken hiç çalışmaz.
+
+**v3.2 yenilikleri:**
 - **Yalnızca masaüstü:** Uygulama artık tarayıcı sekmesi açmaz; gömülü Electron penceresi ana yüzeydir. Tarayıcı yalnızca tepsi menüsünden isteğe bağlı açılır.
 - **Fütüristik dijital yüz:** Canvas ile çizilen yüz; göz/ışık halkaları, kelime darbeleri ve **gerçek TTS/mikrofon spektrumuna** bağlı ağız hareketi (`src/components/DigitalFace.tsx`).
 - **“Kendini kapat” mikrofon kill-switch:** Mikrofon tamamen bırakılır (`getUserMedia` durdurulur), otomatik yeniden açılmaz. Tepsi menüsü, `Ctrl+Shift+M`, arayüz düğmesi veya “mikrofonu aç” komutuyla manuel geri açılır. Durum `mog-prefs.json` ile kalıcıdır.
@@ -161,6 +171,9 @@ npm run dist:win
 
 # Paketlenmiş uygulamanın yerel servisini uçtan uca doğrula
 npm run smoke:local -- "release/win-unpacked/MOG AI.exe"
+
+# Servis uçlarını (STT köprüsü, oyunlar, kullanım, indeks) mock sunucuyla test et
+npm --prefix desktop run test:service
 ```
 
 `npm run dist:win` sırası: `make-installer-assets` (sihirbaz BMP'leri) → `make-icon` (ICO) → `verify-packaging` (tüm dosya/ayar denetimi) → `electron-builder` → `verify-installer` (asar/renderer/EXE içerik doğrulaması).
@@ -251,6 +264,32 @@ npm run smoke:local -- "release/win-unpacked/MOG AI.exe"
 - Serbest terminal, PowerShell veya `exec` komutu **yoktur**. Uygulamalar sabit yürütülebilir yollarından ve sabit argümanlarla başlatılır. Ses komutu sabit bir PowerShell betiğine yalnızca 0–100 doğrulanmış tamsayı gönderir.
 - IPC çağrıları kanal adına göre sabittir; her handler girişini ve gönderen çerçeveyi doğrular. `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`.
 
+### Sesli sohbet kurulumu (v3.3)
+
+Windows EXE'de Web Speech motoru (Google anahtarı) bulunmadığı için MOG iki motoru destekler ve `Ayarlar → Ses ve mikrofon → Konuşma tanıma motoru` ile seçilir:
+
+| Motor | Ne zaman kullanılır | Gereken |
+| --- | --- | --- |
+| **Otomatik** (varsayılan) | Önce Web Speech denenir, yoksa Whisper'a düşer | — |
+| **Web Speech** | Chrome/Edge tarayıcı sürümü veya Web Speech destekleyen kabuk | Tarayıcı + internet |
+| **Whisper API** | Paketlenmiş EXE (önerilen) | OpenAI uyumlu `…/v1` adresi, model, isteğe bağlı anahtar, **“Sesimi bu servise gönder”** onayı |
+
+- **Ücretsiz/yerel seçenek:** `whisper.cpp` sunucusu veya `faster-whisper` çalıştırıp adres olarak `http://127.0.0.1:port/v1` gir. Loopback http kabul edilir, hiçbir veri cihazdan çıkmaz.
+- **Gizlilik:** Onay kutusu işaretlenmeden hiçbir ses gönderilmez. Ses parçaları yalnızca bellektedir, diske yazılmaz, 8 MB ile sınırlıdır. Anahtar `safeStorage` kasasında tutulur.
+- **Cihaz ve test:** Mikrofon cihazı seçilebilir; “Mikrofon testi” tanıma motorundan bağımsız çalışır ve canlı seviye + konuşma eşiği çizgisini gösterir.
+- **Kesme (VAD):** Konuşma eşiği ortam gürültüsünden kalibre edilir (`max(hassasiyet tabanı, gürültü × 1.9)`). Sessizlik 0,9 sn sürdüğünde parça kapatılır, MOG konuşurken kayıt yapılmaz (yankı önleme).
+- **İzin:** Electron ana penceresi için de ses izni tanımlıdır; kamera reddedilir. Windows tarafında ayrıca `Ayarlar → Gizlilik → Mikrofon` açık olmalıdır.
+
+### Akıllı hafıza — kullanım öğrenimi (v3.3, isteğe bağlı)
+
+`Ayarlar → Hafıza ve internet → Kullanım öğrenimi` **varsayılan kapalıdır**. Açıldığında:
+
+- Dakikada bir yalnızca **görünür ana penceresi olan** süreçler sayılır (`Get-Process | MainWindowTitle`); Windows servisleri ve session 0 elenir.
+- Pencere başlıkları **saklanmaz** — yalnızca "görünür pencere var mı" bilgisi kullanılır, dolayısıyla belge adları veri dosyasına girmez.
+- Dosya içerikleri, mesajlar, tuş kayıtları ve ekran görüntüleri okunmaz; ağ erişimi yoktur. Veri `%APPDATA%\MOG AI\mog-usage.json` içinde yerel kalır (60 gün, gün başına 120 uygulama sınırı).
+- Hafıza sekmesinde en çok kullanılan uygulamalar listelenir; **`+`** düğmesi yalnızca sen bastığında “X uygulamasını sık kullanıyorum” kaydını kalıcı hafızaya ekler. Kurulu Steam/Epic oyunları da listelenir ve aynı şekilde onayınla kaydedilir.
+- “Sıfırla” tüm kullanım verisini siler; öğrenimi kapatmak zamanlayıcıyı durdurur.
+
 ### Mikrofon kill-switch (v3.2)
 
 “Kendini kapat”, “mikrofonu kapat”, “mute yourself” gibi komutlar mikrofonu **tamamen** kapatır:
@@ -276,6 +315,12 @@ npm run smoke:local -- "release/win-unpacked/MOG AI.exe"
 ### Yerel loopback servisi (v3.2)
 
 Windows uygulaması, arayüzü **yalnızca `127.0.0.1`** üzerinde `desktop/local-server.cjs` ile sunar ve arayüzü **gömülü Electron penceresinde** gösterir (v3.2: tarayıcı otomatik açılmaz; tepsideki “Tarayıcıda aç” isteğe bağlıdır).
+
+Yeni uç noktalar (v3.3, hepsi jeton ister):
+- `POST /api/stt {baseUrl,apiKey,model,language,mime,audio}` — onaylı OpenAI uyumlu konuşma→metin köprüsü (https zorunlu, loopback istisnası, 8 MB sınır)
+- `GET /api/games?q=` / `POST /api/open-game {"name"}` — kurulu Steam/Epic oyunları ve launcher URI'siyle başlatma
+- `GET|DELETE /api/usage` / `POST /api/usage/configure {"enabled"}` — yerel kullanım içgörüleri (varsayılan kapalı)
+- `GET /api/capabilities` artık `stt`, `games`, `usage` alanlarını bildirir
 
 Yeni uç noktalar (v3.2, hepsi jeton ister):
 - `GET /api/apps?q=` — kurulu uygulama dizini / arama

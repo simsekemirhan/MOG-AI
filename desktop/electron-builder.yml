@@ -25,6 +25,8 @@ files:
   - indexer.cjs
   - local-server.cjs
   - edge-tts.cjs
+  - stt.cjs
+  - usage.cjs
   - scripts/**
   - assets/**
   - package.json

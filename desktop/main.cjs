@@ -17,6 +17,7 @@ const {
   screen,
   globalShortcut,
   dialog,
+  session,
 } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
@@ -24,6 +25,8 @@ const os = require("node:os");
 const { spawn, spawnSync } = require("node:child_process");
 const { LocalIndexer, setPlatformHelpers, DEFAULT_EXCLUSIONS } = require("./indexer.cjs");
 const { startLocalServer } = require("./local-server.cjs");
+const { UsageTracker } = require("./usage.cjs");
+const { transcribeAudio } = require("./stt.cjs");
 
 // Windows kimliği: kısayol/AUMID, tepsi, görev çubuğu ve %APPDATA%\MOG AI
 // yolu tutarlı olsun. Bu, başlatma günlüğünün de doğru yerde olmasını sağlar.
@@ -91,6 +94,45 @@ const DEV_URL = process.env.MOG_DEV_URL || "http://localhost:5173";
 const APP_SECURITY = { contextIsolation: true, nodeIntegration: false, sandbox: true };
 const APP_LOCK = new Map();
 
+/* Microphone access is granted only to MOG's own renderer origins.
+ * Without this handler Electron denies getUserMedia in the main window even
+ * though the user allowed the microphone, which made the level meter and the
+ * whole voice pipeline look dead. Video capture stays denied. */
+function rendererOriginAllowed(url) {
+  const value = String(url || "");
+  if (!value) return false;
+  if (localService && value.startsWith(localService.origin)) return true;
+  if (isDev && value.startsWith(DEV_URL)) return true;
+  return value.startsWith("file://");
+}
+
+function allowAudioPermissions(targetSession) {
+  if (!targetSession) return;
+  try {
+    targetSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+      const origin = contents?.getURL?.() || "";
+      if (permission === "media" || permission === "audioCapture" || permission === "speechRecognition") {
+        const types = details?.mediaTypes;
+        const audioOnly = !Array.isArray(types) || !types.length || types.includes("audio");
+        callback(audioOnly && rendererOriginAllowed(origin));
+        return;
+      }
+      // Everything else keeps Chromium's default (allow) behaviour.
+      callback(true);
+    });
+    targetSession.setPermissionCheckHandler((_contents, permission, requestingOrigin, details) => {
+      if (permission === "media" || permission === "audioCapture") {
+        if (details?.mediaType === "video") return false;
+        return rendererOriginAllowed(requestingOrigin);
+      }
+      return true;
+    });
+  } catch (error) {
+    logStartup("permission-handler-error", error.message);
+  }
+}
+
+
 let mainWindow = null;
 let tray = null;
 let isQuitting = false;
@@ -100,6 +142,7 @@ let localIndexer = null;
 let hiddenLaunch = false;
 let localService = null;
 let voiceWorker = null;
+let usageTracker = null;
 let splashWindow = null;
 let startupTrayNotified = false;
 const activeAiStreams = new Map();
@@ -311,12 +354,9 @@ function startVoiceWorker() {
       },
     });
     const expectedOrigin = localService.origin;
-    voiceWorker.webContents.session.setPermissionRequestHandler((wc, permission, callback) => {
-      callback(permission === "media" && String(wc.getURL()).startsWith(expectedOrigin));
-    });
-    voiceWorker.webContents.session.setPermissionCheckHandler((wc, permission) => {
-      return permission === "media" && String(wc.getURL()).startsWith(expectedOrigin);
-    });
+    // Same audio-only policy as the main window (see allowAudioPermissions).
+    allowAudioPermissions(voiceWorker.webContents.session);
+    void expectedOrigin;
     void voiceWorker.loadURL(`${localService.browserUrl}?worker=1`);
     voiceWorker.on("closed", () => {
       voiceWorker = null;
@@ -1448,6 +1488,53 @@ function registerIpc() {
     if (!trustedSender(event)) return { ok: false, message: "Yetkisiz çağrı reddedildi." };
     return synthesizeEdgeSpeech(text, voice, undefined, options || {});
   });
+  // Opt-in speech-to-text: the renderer sends a short audio segment and the
+  // main process forwards it to the user's own OpenAI-compatible endpoint.
+  ipcMain.handle("mog:stt-transcribe", async (event, payload) => {
+    if (!trustedSender(event)) return { ok: false, message: "Yetkisiz çağrı reddedildi." };
+    const audio = String(payload?.audio || "");
+    if (!audio || audio.length > 12 * 1024 * 1024) return { ok: false, message: "Ses kaydı geçersiz veya çok uzun." };
+    return transcribeAudio({
+      baseUrl: String(payload?.baseUrl || ""),
+      apiKey: String(payload?.apiKey || ""),
+      model: String(payload?.model || ""),
+      language: String(payload?.language || ""),
+      mime: String(payload?.mime || "audio/webm"),
+      audio,
+    });
+  });
+  ipcMain.handle("mog:usage-get", (event, limit) => {
+    if (!trustedSender(event)) return { enabled: false, insights: [] };
+    if (!usageTracker) return { enabled: false, insights: [], note: "Kullanım öğrenimi masaüstü uygulamasında çalışır." };
+    return usageTracker.report(Number(limit) || 20);
+  });
+  ipcMain.handle("mog:usage-configure", (event, enabled) => {
+    if (!trustedSender(event)) return { ok: false, message: "Yetkisiz çağrı reddedildi." };
+    const next = Boolean(enabled);
+    writePrefs({ usageLearning: next });
+    if (!usageTracker) return { ok: false, enabled: next, message: "Kullanım öğrenimi başlatılamadı." };
+    usageTracker.setEnabled(next);
+    return {
+      ok: true,
+      enabled: next,
+      message: next ? "Kullanım öğrenimi açıldı. Veriler yalnızca bu bilgisayarda kalır." : "Kullanım öğrenimi kapatıldı.",
+    };
+  });
+  ipcMain.handle("mog:usage-reset", (event) => {
+    if (!trustedSender(event)) return { ok: false, message: "Yetkisiz çağrı reddedildi." };
+    return usageTracker?.reset() ?? { ok: false, message: "Kullanım verisi yok." };
+  });
+  ipcMain.handle("mog:games-list", (event, query) => {
+    if (!trustedSender(event)) return { ok: false, games: [] };
+    if (!localIndexer) return { ok: false, games: [] };
+    const games = query ? localIndexer.findGame(String(query).slice(0, 80), 12) : localIndexer.installedGames();
+    return { ok: true, games: games.map((game) => ({ name: game.name, source: game.source, id: game.id })) };
+  });
+  ipcMain.handle("mog:open-game", async (event, name) => {
+    if (!trustedSender(event)) return { ok: false, message: "Yetkisiz çağrı reddedildi." };
+    if (!localIndexer) return { ok: false, message: "Oyun dizini hazır değil." };
+    return localIndexer.openGame(String(name || "").slice(0, 80));
+  });
 
   ipcMain.handle("mog:ai-models", async (event, payload) => {
     if (!trustedSender(event)) return { ok: false, models: [], message: "Yetkisiz çağrı reddedildi." };
@@ -1658,6 +1745,9 @@ async function bootstrap() {
   hiddenLaunch = process.argv.includes("--hidden");
   logStartup("boot", `v${app.getVersion()} · packaged=${app.isPackaged} · hidden=${hiddenLaunch} · pid=${process.pid}`);
   createSplash();
+  // The main window now gets the same audio-only permission policy as the
+  // background voice worker. This is the fix for "microphone never opens".
+  allowAudioPermissions(session.defaultSession);
   try {
     initDatabase();
     logStartup("database", dbBackend);
@@ -1668,7 +1758,19 @@ async function bootstrap() {
     openPath: (target) => shell.openPath(target),
     showItemInFolder: (target) => shell.showItemInFolder(target),
     trashItem: (target) => shell.trashItem(target),
+    openExternal: (target) => shell.openExternal(target),
   });
+  try {
+    usageTracker = new UsageTracker({
+      userDataDir: app.getPath("userData"),
+      enabled: readPrefs().usageLearning === true,
+    });
+    if (usageTracker.enabled) usageTracker.start();
+    logStartup("usage", usageTracker.enabled ? "açık" : "kapalı");
+  } catch (error) {
+    logStartup("usage-error", error.message);
+    usageTracker = null;
+  }
   try {
     localIndexer = new LocalIndexer({
       userDataDir: app.getPath("userData"),
@@ -1698,6 +1800,12 @@ async function bootstrap() {
           indexer: localIndexer,
           micGet: micEnabledPref,
           micSet: applyMicEnabled,
+          usage: usageTracker,
+          usageSet: (enabled) => {
+            writePrefs({ usageLearning: Boolean(enabled) });
+            usageTracker?.setEnabled(Boolean(enabled));
+            return usageTracker?.status() ?? { enabled: Boolean(enabled) };
+          },
           allowedOrigins: String(process.env.MOG_ALLOWED_ORIGINS || "")
             .split(",")
             .map((value) => value.trim())

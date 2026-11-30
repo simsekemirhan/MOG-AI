@@ -10,6 +10,7 @@ const dns = require("node:dns").promises;
 const { spawn, spawnSync } = require("node:child_process");
 const { LocalIndexer, setPlatformHelpers } = require("./indexer.cjs");
 const { synthesizeEdgeSpeech } = require("./edge-tts.cjs");
+const { transcribeAudio } = require("./stt.cjs");
 
 const DEFAULT_PORT = Number(process.env.MOG_LOCAL_PORT) || 47821;
 let APP_VERSION = "3.0.0";
@@ -89,6 +90,7 @@ function startLocalServer(options = {}) {
     openPath: async (t) => (shellApi ? shellApi.openPath(t) : "Yerel köprü yok."),
     showItemInFolder: (t) => shellApi?.showItemInFolder?.(t),
     trashItem: async (t) => { if (!shellApi?.trashItem) throw new Error("Çöp kutusu yalnızca masaüstünde."); return shellApi.trashItem(t); },
+    openExternal: async (u) => { if (!shellApi?.openExternal) throw new Error("Bağlantı açma yalnızca masaüstünde."); await shellApi.openExternal(u); },
   });
   const indexer = options.indexer ?? new LocalIndexer({ userDataDir });
   const store = createStore(userDataDir);
@@ -263,6 +265,16 @@ function startLocalServer(options = {}) {
   async function handle(req, res) {
     if (!hostOk(req)) return json(res, 421, { ok: false, message: "Geçersiz Host başlığı." });
     const url = new URL(req.url || "/", ref.origin); const p = url.pathname;
+    if (process.env.MOG_DEBUG_REQUESTS === "1") {
+      try {
+        fs.appendFileSync(
+          path.join(userDataDir, "mog-requests.log"),
+          `${new Date().toISOString()} ${req.method} ${p} len=${req.headers["content-length"] ?? "-"} te=${req.headers["transfer-encoding"] ?? "-"}\n`
+        );
+      } catch {
+        /* debug logging is best effort */
+      }
+    }
     if (p === "/api/health") return json(res, 200, { ok: true, mog: true, version: APP_VERSION, port: ref.port, platform: process.platform, local: true });
     if (p === "/api/token") {
       // Tokens are injected into the served document; no network token exchange.
@@ -274,7 +286,7 @@ function startLocalServer(options = {}) {
       const hb = setInterval(() => { try { res.write(": ping\n\n"); } catch { clearInterval(hb); } }, 25000);
       req.on("close", () => { clearInterval(hb); events.delete(res); }); return;
     }
-    if (p === "/api/capabilities") return json(res, 200, { ok: true, version: APP_VERSION, aiProxy: true, models: true, streaming: true });
+    if (p === "/api/capabilities") return json(res, 200, { ok: true, version: APP_VERSION, aiProxy: true, models: true, streaming: true, stt: true, usage: Boolean(options.usage), games: true });
     if (p === "/api/ai/stream" && req.method === "POST") { if (!authed(req, url)) return json(res, 401, { ok: false, message: "Yetkisiz." }); return aiStream(req, res, await readBody(req)); }
     if (p === "/api/ai/models" && req.method === "POST") {
       if (!authed(req, url)) return json(res, 401, { ok: false, message: "Yetkisiz." });
@@ -355,7 +367,7 @@ function startLocalServer(options = {}) {
       if (p === "/api/volume") return json(res, 200, setVolume(b.level));
       if (p.startsWith("/api/secrets/")) {
         const name = p.split("/").pop();
-        if (!["ai-key", "tts-key"].includes(name)) return json(res, 400, { ok: false, message: "Bilinmeyen kasa anahtarı." });
+        if (!["ai-key", "tts-key", "stt-key"].includes(name)) return json(res, 400, { ok: false, message: "Bilinmeyen kasa anahtarı." });
         if (req.method === "POST") return json(res, 200, saveSecret(name, b.value));
         if (req.method === "DELETE") return json(res, 200, deleteSecret(name));
         return json(res, 200, { value: loadSecret(name) });
@@ -364,6 +376,25 @@ function startLocalServer(options = {}) {
       if (p === "/api/memory/memories" && req.method === "POST") return json(res, 200, store.saveMemories(b.items));
       if (p === "/api/memory/chat" && req.method === "POST") return json(res, 200, store.saveChat(b.items));
       if (p === "/api/tts" && req.method === "POST") return json(res, 200, await synthesizeEdgeSpeech(b.text, b.voice, undefined, { rate: b.rate, pitch: b.pitch }));
+      if (p === "/api/stt" && req.method === "POST") return json(res, 200, await transcribeAudio(b));
+      if (p === "/api/games") {
+        const query = url.searchParams.get("q") || "";
+        const games = query ? indexer.findGame(query, 12) : indexer.installedGames();
+        return json(res, 200, { ok: true, games: games.map((game) => ({ name: game.name, source: game.source, id: game.id })) });
+      }
+      if (p === "/api/open-game" && req.method === "POST") return json(res, 200, await indexer.openGame(String(b.name || "")));
+      if (p === "/api/usage") {
+        const tracker = options.usage;
+        if (!tracker) return json(res, 200, { ok: false, enabled: false, insights: [], message: "Kullanım öğrenimi masaüstü uygulamasında çalışır." });
+        if (req.method === "DELETE") return json(res, 200, tracker.reset());
+        return json(res, 200, { ok: true, ...tracker.report(Number(url.searchParams.get("limit")) || 20) });
+      }
+      if (p === "/api/usage/configure" && req.method === "POST") {
+        const enabled = b.enabled !== false;
+        if (options.usageSet) options.usageSet(enabled);
+        else options.usage?.setEnabled(enabled);
+        return json(res, 200, { ok: true, enabled, message: enabled ? "Kullanım öğrenimi açıldı." : "Kullanım öğrenimi kapatıldı." });
+      }
       if (p === "/api/index/status") return json(res, 200, indexer.status());
       if (p === "/api/index/configure" && req.method === "POST") { const s = indexer.normalizeConfig({ enabled: b.enabled !== false, roots: Array.isArray(b.roots) ? b.roots : [], exclusions: Array.isArray(b.exclusions) ? b.exclusions : [], autoWatch: b.autoWatch !== false, includeHidden: Boolean(b.includeHidden), maxFiles: Number(b.maxFiles) || 20000 }); broadcast("index-status", s); return json(res, 200, s); }
       if (p === "/api/index/scan" && req.method === "POST") { broadcast("index-status", { ...indexer.status(), scanning: true }); const s = await indexer.scan(); broadcast("index-status", s); return json(res, 200, s); }

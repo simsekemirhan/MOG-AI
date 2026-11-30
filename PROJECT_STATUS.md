@@ -1,7 +1,50 @@
 # MOG AI — Proje Durumu
 
-Son güncelleme: 29.11.2026
-Sürüm: 3.2.0 (web + yerel servis + masaüstü) · masaüstü köprüsü v3.2.0 · EXE **88.049.972 bayt**, SHA-256 `790e0e732315a99cb0a0c61ba55be6c534ff6b211725549ef534708ae939edb4`
+Son güncelleme: 30.11.2026
+Sürüm: 3.3.0 (web + yerel servis + masaüstü) · masaüstü köprüsü v3.3.0 · EXE **88.065.047 bayt**, SHA-256 `0d6067f95217e9a9ac6c770399857a6eaee…` (tam: `0D6067F95217E9A9AC6C770399857A6EAEEDC958218C47EC1079BF5126F14C88`)
+
+## 6.1 güncellemesi — Ses algılama düzeltmesi, bilgisayar kontrolü ve akıllı hafıza
+
+### 1. Mikrofon ve doğal sohbet (kök neden + düzeltme)
+- [x] **Kök neden 1 — Electron izin işleyicisi:** Mikrofon izni yalnızca *arka plan ses penceresi* açıldığında kuruluyordu. `backgroundVoice` kapalıyken hiçbir `setPermissionRequestHandler` yoktu ve paketlenmiş Chromium ses isteğini reddedebiliyordu. Artık `desktop/main.cjs` içindeki `allowAudioPermissions()` **her zaman** `session.defaultSession` için kuruluyor; yalnızca MOG'un kendi kaynaklarına (`http://127.0.0.1:<port>`, dev URL, `file://`) **ses** izni veriyor, kamera reddediliyor. Arka plan ses penceresi de aynı işleyiciyi kullanıyor.
+- [x] **Kök neden 2 — paketlenmiş Electron'da Web Speech yok:** Resmî Electron dağıtımı Google konuşma anahtarı içermediği için `webkitSpeechRecognition` çoğu kez çalışmaz; eski kod `supported`u buna bağladığı için mikrofon düğmesi tamamen kilitleniyordu. Yeni **`desktop/stt.cjs`** köprüsü, kullanıcının onayladığı OpenAI uyumlu `/audio/transcriptions` ucuna kısa ses parçaları gönderiyor (https zorunlu, loopback istisnası, özel ağ SSRF reddi, 8 MB sınır, 30 s zaman aşımı, diske yazma yok).
+- [x] **Kök neden 3 — sessiz hata yutma:** `startMicCapture` başarısız olsa bile `recognition.start()` çağrılıyordu. Artık mikrofon alınamazsa dinleme başlamıyor ve kullanıcıya Windows izin adımlarını söyleyen açık bir mesaj gösteriliyor.
+- [x] **Motor seçimi:** `Settings.sttEngine` = `auto | webspeech | openai`. "Otomatik" önce Web Speech'i dener, yoksa Whisper köprüsüne düşer. Durum Ayarlar'da "hazır / hazır değil" olarak görünür; Sohbet sekmesinde de yönlendirme kartı çıkar.
+- [x] **Mikrofon cihazı seçimi:** `enumerateDevices()` ile giriş cihazları listelenir, `micDeviceId` ile `deviceId: { exact }` kullanılır; cihaz kaybolursa varsayılana düşer ve bilgi verir. Cihaz değişince aktif oturum otomatik yeniden başlar.
+- [x] **Mikrofon testi + canlı seviye:** "Mikrofon testi" düğmesi tanıma motorundan **bağımsız** çalışır (tanıma kapalıyken de canlı RMS/eşik metresi çalışır).
+- [x] **Whisper modunda VAD:** Aynı kalibre edilmiş konuşma eşiği (`max(hassasiyet tabanı, gürültü × 1.9)`) ile `MediaRecorder` segmentleri kesilir (≥450 ms, 900 ms sessizlikte kapanır, en fazla 12 s). TTS konuşurken **kayıt yapılmaz** (yankı önleme).
+- [x] **Uyandırma:** "MOG" hem Web Speech ara sonucunda hem Whisper metninde algılanır; uyandırma çanı iki yolda da çalar, oturum 5 dakika açık kalır.
+- [x] **Kök neden 4 — sessiz Web Speech döngüsü (ölçüldü):** Paketlenmiş EXE'de `SpeechRecognition` nesnesi var ama Google servis anahtarı yok; oturum hiç `onerror` üretmeden `www.google.com`'a saniyede ~2 istek atıyor, Chromium `chunked_data_pipe_upload_data_stream … Error: -2` logluyordu. Chromium net-log ile doğrulandı (6 sn'de 16 google.com isteği). Düzeltme: **masaüstü köprüsünde Web Speech hiç başlatılmaz** (`resolveSttEngine` → yalnızca tarayıcıda), ayrıca tarayıcıda da `network`/`service-not-allowed` hatasında yeniden başlatma en fazla 1 kez denenir ve motor "bozuk" işaretlenir. Yeni derlemede net-log'da **0 google.com isteği**, konsolda hata yok.
+- [x] **Kolay kurulum:** Ayarlar'da "AI sağlayıcımdan doldur" düğmesi Whisper adresi/anahtarını mevcut sağlayıcıdan kopyalar.
+
+### 2. Bilgisayar kontrolü
+- [x] **Kurulu oyun indeksi:** `desktop/indexer.cjs` Steam (`libraryfolders.vdf` + `appmanifest_*.acf`, tüm kütüphaneler) ve Epic (`ProgramData/Epic/.../Manifests/*.item`) manifestlerini okur — yalnızca ad/kurulum klasörü meta verisi. 5 dakikalık önbellek. Doğrulama: bu makinede **11 Steam + 1 Epic** oyunu bulundu; "counter" araması Counter-Strike 2'yi döndürdü.
+- [x] **Oyun başlatma:** `openGame()` `steam://rungameid/<id>` veya Epic launcher URI'si kullanır (serbest komut yok). "X'i aç" kataloğu bulamazsa otomatik olarak oyun dizinine düşer.
+- [x] **Yeni uçlar:** `GET /api/games?q=`, `POST /api/open-game`; IPC `mog:games-list`, `mog:open-game`; köprü `listGames/openGame`.
+- [x] **İndeks durumu** artık `games` ve `music` (ses dosyası) sayılarını da döndürür.
+
+### 3. Akıllı hafıza ve kişiselleştirme
+- [x] **`desktop/usage.cjs` — yerel, isteğe bağlı kullanım öğrenimi (varsayılan KAPALI):** yalnızca **görünür ana penceresi olan** süreçler sayılır (`Get-Process | MainWindowTitle`), servisler/session 0 elenir. Pencere başlıkları **saklanmaz** (yalnızca "görünür pencere var mı" için kullanılır), böylece belge adları veri dosyasına girmez. Dosya/mesaj/tuş kaydı okunmaz, ağ yok. 60 gün, gün başına 120 uygulama sınırı; `%APPDATA%\MOG AI\mog-usage.json`.
+- [x] **Performans düzeltmesi:** `tasklist /v` bu makinede **15,2 s** sürüyordu; 9 s zaman aşımı yüzünden hiç veri gelmiyordu. Yeni yol ~0,5 s ve dakikada bir kez çalışır.
+- [x] **Onaylı hafıza kaydı:** Hafıza sekmesinde öğrenilen uygulamalar ve kurulu oyunlar listelenir; `+` düğmesi yalnızca kullanıcı bastığında "… oyununu seviyorum / … uygulamasını sık kullanıyorum" kaydı ekler.
+- [x] **Hafıza düzenleme:** kayıtlar artık düzenlenebilir (`updateMemory`), sabitlenebilir ve silinebilir; tümü yerel.
+- [x] **Yeni uçlar:** `GET/DELETE /api/usage`, `POST /api/usage/configure`; IPC `mog:usage-get`, `mog:usage-configure`, `mog:usage-reset`.
+
+### 4. Güvenlik ve performans
+- [x] STT köprüsü https dışı adresleri, kimlik bilgisi içeren URL'leri, özel ağa çözümlenen host'ları ve 8 MB üzeri sesi reddeder; yönlendirme izlemez.
+- [x] Kullanım öğrenimi varsayılan kapalı; kapatınca zamanlayıcı durur, veri tek düğmeyle silinir.
+- [x] `stt-key` Windows `safeStorage` kasasına yazılır (ai-key/tts-key ile aynı yol), `resetAll` temizler.
+- [x] Riskli işlemler (dosya taşıma/silme, ses seviyesi, klasör açma) onay istemeye devam eder.
+- [x] Arka plan yoklaması azaltıldı: kullanım dakikada bir, indeks izleme olay güdümlü, ses döngüsü yalnızca dinlerken.
+
+### Doğrulama
+- [x] `npx tsc --noEmit` → 0 hata. `npm run build` → 0.
+- [x] `node desktop/scripts/verify-packaging.cjs` → tüm dosyalar hazır (yeni `stt.cjs`, `usage.cjs` eklendi).
+- [x] **Yeni canlı servis testi** `desktop/scripts/test-local-service.cjs` (`npm --prefix desktop run test:service`): health, capabilities (`stt/games/usage`), token enjeksiyonu, 401, oyun listesi/arama, STT köprüsü (gerçek multipart gönderimi + model alanı + metin), https dışı red, kullanım açma/rapor/silme, indeks durumu/arama → **SERVICE OK**.
+- [x] Yeni derleme gerçek Electron ile gizli başlatıldı: `ready — tray=true … service=http://127.0.0.1:47821`; `/api/capabilities` → `stt=True games=True usage=True`.
+- [x] **Kurulum testi:** `npm run dist:win` → exit 0, NSIS sessiz kurulum (`/S`) → exit 0, kurulan uygulama `v3.3.0`, `/api/health` OK. `npm run smoke:local -- "release/win-unpacked/MOG AI.exe"` → **SMOKE OK** (mikrofon aç/kapat, 167 kısayol, 12 oyun, STT güvenlik reddi dahil).
+- [x] **Ağ gürültüsü denetimi:** Chromium net-log ile yeni derlemede google.com isteği **0**; yalnızca yerel API ve yazı tipi CDN'i görüldü.
+- [ ] Gerçek mikrofonla Türkçe tanıma doğruluğu ve Whisper/Edge ses kalitesi bu ortamda ölçülemedi (sesli girdi yok); Ayarlar'daki canlı metre ve motor durumu ile saha testi gerekir.
 
 ## 6.0 güncellemesi — JARVIS tarzı masaüstü deneyimi (v3.2.0)
 

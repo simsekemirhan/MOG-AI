@@ -7,7 +7,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args);
 
 contextBridge.exposeInMainWorld("mogAPI", {
-  version: "3.2.0",
+  version: "3.3.0",
   isDesktop: true,
 
   // validated desktop actions
@@ -56,6 +56,26 @@ contextBridge.exposeInMainWorld("mogAPI", {
 
   // neural speech: Edge TTS synthesized inside the Electron main process
   synthesizeSpeech: (text, voice, options) => invoke("mog:tts-synthesize", String(text), String(voice || ""), options && typeof options === "object" ? { rate: Number(options.rate) || 1, pitch: Number(options.pitch) || 0.92 } : { rate: 1, pitch: 0.92 }),
+
+  // opt-in speech-to-text (user-provided OpenAI-compatible endpoint)
+  transcribeAudio: (payload) =>
+    invoke("mog:stt-transcribe", {
+      baseUrl: String(payload?.baseUrl || ""),
+      apiKey: String(payload?.apiKey || ""),
+      model: String(payload?.model || ""),
+      language: String(payload?.language || ""),
+      mime: String(payload?.mime || "audio/webm"),
+      audio: String(payload?.audio || ""),
+    }),
+
+  // local, opt-in usage insights (never leaves the machine)
+  getUsageInsights: (limit) => invoke("mog:usage-get", Number(limit) || 20),
+  setUsageLearning: (enabled) => invoke("mog:usage-configure", Boolean(enabled)),
+  resetUsage: () => invoke("mog:usage-reset"),
+
+  // installed Steam/Epic games discovered from local launcher manifests
+  listGames: (query) => invoke("mog:games-list", query ? String(query) : ""),
+  openGame: (name) => invoke("mog:open-game", String(name)),
 
   // Model discovery through the local/Electron bridge (no browser CORS)
   listModels: (payload) => invoke("mog:ai-models", payload),
