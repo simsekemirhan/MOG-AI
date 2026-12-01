@@ -3,6 +3,39 @@
 Son güncelleme: 30.11.2026
 Sürüm: 3.3.0 (web + yerel servis + masaüstü) · masaüstü köprüsü v3.3.0 · EXE **88.065.047 bayt**, SHA-256 `0d6067f95217e9a9ac6c770399857a6eaee…` (tam: `0D6067F95217E9A9AC6C770399857A6EAEEDC958218C47EC1079BF5126F14C88`)
 
+## 7.1 güncellemesi — Komut motoru, doğal sohbet ve ses hattı düzeltmeleri
+
+### 1. Kök neden: alt-dize eşleşmesi sohbeti komut sanıyordu
+- Eski `matchLocalIntent` `/(aç|başlat|kıs|yap|ram)/` gibi **alt-dize** aramaları kullanıyordu. Sonuç: “bana chrome hakkında kısa bir **açıklama** yaz” Chrome'u açıyor, “discord'da **sesim** gitmiyor ne **yapmalıyım**” ses seviyesi onayı istiyor, “bana bir **program** öner” sistem durumu döndürüyordu. MOG'un “söylediğimi yanlış anlaması”nın ana nedeni buydu.
+- Yeni motor **tam sözcük** eşleşmesi kullanır (`hasWord`/`hasTurkishWord`): Türkçe harfler sözcük karakteri olduğu için `\b` yerine `\p{L}`/`\p{N}` sınırları kullanılır ve ek alan tanımalar (“spotifyı”) tolere edilir.
+- Uygulama/site açma artık **açık bir emir kipi** ister (`aç/ac/açsana/açar mısın/başlat/çalıştır/gir/open/launch/start`), olumsuzluk (`açma`, `kapat`) ve bilgi sorusu (“Spotify'ı nasıl açarım?”) komut sayılmaz.
+- Yardım/liste yanıtları yalnızca kısa ve doğrudan isteklerde devreye girer; gerçek sohbet yapay zekâya gider.
+
+### 2. Komut → Windows modülü bağlantısı
+- “Google'ı aç”, “Spotify'ı başlat”, “Discord'u aç”, “youtube'a gir”, “Hesap makinesini aç”, “chrome uygulamasını aç”, “müzik aç” artık katalog + site tablosundan çözülür.
+- Türkçe STT yazımları için takma adlar: `yutub/yutup`, `vatsap`, `instegram`, `diskor`, `istim`, `krom`, `spotifi`; siteler seslendirmede düzgün adla anılır (“YouTube açılıyor”).
+- Katalogda olmayan uygulamalar için “X'i aç/başlat” kalıbı Start Menü indeksine gider; **zayıf eşleşme artık uygulama açmaz** (`indexer.cjs` ≥300 skor eşiği) ve bulunamazsa “Bunu mu demek istedin: …” önerisi sunulur.
+- Yerel uygulama bulunamazsa web sürümü gerçekten açılır ve sonuç dürüstçe bildirilir; başarısız işlem başarılı gibi anlatılmaz.
+- `ALLOWED_APPS` / yerel servis yollarına kullanıcı kurulumu Chrome ve klasik Spotify yolları eklendi.
+- Yapay zekâ sistem promptuna gerçek yerel işlem kaydı (son 3 işlem) verilir; model ancak gerçekten olduysa “açtım” diyebilir.
+
+### 3. Ses hattı
+- Web Speech masaüstünde “otomatik” modda hiç başlatılmaz (Google anahtarı yok); kullanıcı **açıkça** Web Speech seçerse motor çalıştırılır ve gerçek hatası gösterilir.
+- “AI sağlayıcımdan doldur” düğmesi artık `sttConsent`ı da açar; önceki durumda adres/anahtar kopyalanıyor ama motor “hazır değil” kalıyordu.
+- Whisper (VAD) modunda segment eşiği kısaltıldı (250 ms / 1,2 KB): tek başına söylenen “MOG” uyandırma sözcüğü artık düşmüyor.
+- Transkripsiyon istekleri **sıraya** girer; hızlı iki cümlede ikinci segment kaybolmaz.
+- Uyandırma sözcüğü beklenirken sessizce yutulmak yerine arayüzde ipucu gösterilir. Otomatik dinleme açık ama motor yoksa tek seferlik yönlendirme bildirimi çıkar.
+
+### 4. Sohbet kalitesi ve hız
+- Konuşma geçmişi 16 → 24 mesaj; hafıza + son işlem bağlamı birlikte gönderilir.
+- Streaming sırasında görsel metin ~60 ms'de bir toplu güncellenir (her token'da tüm arayüz yeniden çizilmiyor); seslendirme yine cümle tamamlandıkça anında başlar.
+
+### Doğrulama
+- [x] `npm run test:intent` (yeni `scripts/test-intent.ts`, esbuild ile derlenir) → **44/44**: 24 gerçek komut doğru eyleme dönüşüyor, 20 günlük sohbet cümlesi komut sayılmıyor.
+- [x] `npx tsc --noEmit` → 0 hata. `npm run build` → 654 kB tek dosya.
+- [x] `node --check` (main/preload/indexer/local-server/stt) → temiz. `desktop/scripts/test-file-ops.cjs` → 10/10. `desktop/scripts/test-local-service.cjs` → SERVICE OK.
+- [ ] Gerçek mikrofonla Türkçe tanıma doğruluğu bu ortamda ölçülemedi (ses aygıtı yok); masaüstü EXE'nin bu kaynakla yeniden derlenmesi gerekir (`npm run build:win`).
+
 ## 7.0 güncellemesi — Araştırmayı hatırlama, tüm bilgisayarı tanıma ve dosya işlemleri
 
 ### 1. Araştırma → kalıcı hafıza

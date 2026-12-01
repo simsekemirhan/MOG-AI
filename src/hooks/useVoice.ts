@@ -23,6 +23,8 @@ export interface VoiceController {
   speaking: boolean;
   sessionActive: boolean;
   voiceError: string;
+  /** Kısa, anlık kullanım ipucu (ör. "MOG deyince dinlemeye başlarım"). */
+  hint: string;
   voices: SpeechSynthesisVoice[];
   levelRef: React.MutableRefObject<number>;
   bandsRef: React.MutableRefObject<SpectrumBands>;
@@ -69,14 +71,16 @@ function resolveSttEngine(
 ): "webspeech" | "openai" | "none" {
   // Chromium inside Electron exposes SpeechRecognition but has no Google
   // service keys: every session silently retries www.google.com forever and
-  // never returns text (the exact "microphone does nothing" symptom). Web
-  // Speech is therefore only used in a real browser.
+  // never returns text (the exact "microphone does nothing" symptom).
+  // "auto" therefore never uses Web Speech on the desktop build — but an
+  // explicit "webspeech" choice is honoured so the engine reports its real
+  // error instead of the option silently disappearing.
   const desktop = Boolean(window.mogAPI?.isDesktop);
-  const webspeech = allowWebSpeech && !desktop && Boolean(getRecognitionCtor());
+  const webspeech = allowWebSpeech && Boolean(getRecognitionCtor());
   const whisper = whisperReady(settings);
   if (settings.sttEngine === "webspeech") return webspeech ? "webspeech" : "none";
   if (settings.sttEngine === "openai") return whisper ? "openai" : "none";
-  if (webspeech) return "webspeech";
+  if (!desktop && webspeech) return "webspeech";
   return whisper ? "openai" : "none";
 }
 
@@ -165,6 +169,7 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
   const [speaking, setSpeaking] = useState(false);
   const [sessionActive, setSessionActive] = useState(false);
   const [voiceError, setVoiceError] = useState("");
+  const [hint, setHint] = useState("");
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [micDevices, setMicDevices] = useState<Array<{ deviceId: string; label: string }>>([]);
   const [micTestActive, setMicTestActive] = useState(false);
@@ -216,6 +221,7 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
   const recorderRef = useRef<MediaRecorder | null>(null);
   const discardRecorderRef = useRef(false);
   const transcribingRef = useRef(false);
+  const transcribeQueueRef = useRef<Blob[]>([]);
   const transcribeAndEmitRef = useRef<(blob: Blob) => void>(() => undefined);
   const sttErrorAtRef = useRef(0);
   // Web Speech can exist but be permanently broken (no vendor keys in packaged
@@ -757,6 +763,7 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
     }
     interimRef.current = "";
     lastAutoSentRef.current = "";
+    transcribeQueueRef.current = [];
     try {
       recognitionRef.current?.abort();
     } catch {
@@ -859,7 +866,8 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
           segment.chunks = [];
           if (discardRecorderRef.current || !chunks.length) return;
           const blob = new Blob(chunks, { type: recorder.mimeType || mime || "audio/webm" });
-          if (blob.size < 2400) return;
+          // Kısa uyandırma sözcüğü ("MOG") de gönderilebilsin: eşik düşük tutulur.
+          if (blob.size < 1200) return;
           void transcribeAndEmitRef.current(blob);
         };
         recorder.start(250);
@@ -909,7 +917,7 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
         } else if (
           recorderRef.current &&
           now - segment.lastVoiceAt > 900 &&
-          now - segment.startedAt > 450
+          now - segment.startedAt > 260
         ) {
           stopRecorderSegment();
         }
@@ -962,6 +970,7 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
         armSession(true);
         playWakeChime();
         onWakeRef.current?.();
+        setHint("");
         if (wake.command.length > 0) {
           setInterim("");
           onTranscriptRef.current(normalizeTurkishTranscript(wake.command));
@@ -974,11 +983,14 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
 
       if (current.wakeRequired && !sessionRef.current) {
         setInterim("");
+        // Sessizce yutmak yerine kullanıcıya nasıl uyandıracağını göster.
+        setHint(`“${current.wakeWord.toUpperCase()}” deyince dinlemeye başlarım.`);
         return;
       }
 
       armSession(true);
       setInterim("");
+      setHint("");
       // Turkish recognition sometimes turns "aç" into "aş"; recover open commands.
       const repaired = normalizeTurkishTranscript(text);
       onTranscriptRef.current(repaired);
@@ -1024,25 +1036,34 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
     }
   }, []);
 
-  transcribeAndEmitRef.current = (blob: Blob) => {
+  const runTranscriptionQueue = useCallback(async () => {
     if (transcribingRef.current) return;
     transcribingRef.current = true;
-    void (async () => {
-      try {
-        const result = await transcribeBlob(blob);
+    try {
+      while (transcribeQueueRef.current.length && listeningRef.current) {
+        const next = transcribeQueueRef.current.shift();
+        if (!next) continue;
+        const result = await transcribeBlob(next);
         if (!result.ok || !result.text) {
           if (Date.now() - sttErrorAtRef.current > 20_000) {
             sttErrorAtRef.current = Date.now();
             setVoiceError(result.message ?? "Ses metne çevrilemedi.");
           }
-          return;
+          continue;
         }
         setInterim("");
         emitTranscript(result.text);
-      } finally {
-        transcribingRef.current = false;
       }
-    })();
+    } finally {
+      transcribingRef.current = false;
+    }
+  }, [emitTranscript, transcribeBlob]);
+
+  transcribeAndEmitRef.current = (blob: Blob) => {
+    // Segmentler sıraya girer: hızlı konuşmada ikinci cümle kaybolmaz.
+    transcribeQueueRef.current.push(blob);
+    if (transcribeQueueRef.current.length > 4) transcribeQueueRef.current.shift();
+    void runTranscriptionQueue();
   };
 
   const ensureRecognition = useCallback(() => {
@@ -1205,6 +1226,7 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
 
   const startListening = useCallback(async () => {
     setVoiceError("");
+    setHint("");
     if (listeningRef.current) return;
     const current = settingsRef.current;
     if (!current.micEnabled) {
@@ -1339,6 +1361,7 @@ export function useVoice({ settings, onTranscript, onWake }: UseVoiceOptions): V
     speaking,
     sessionActive,
     voiceError,
+    hint,
     voices,
     levelRef,
     bandsRef,

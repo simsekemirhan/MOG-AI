@@ -951,16 +951,21 @@ class LocalIndexer {
       return { ok: false, message: "Uygulama başlatma Windows'ta kullanılabilir." };
     }
     const matches = this.findInstalledApp(query, 5);
-    if (!matches.length) {
+    // Zayıf eşleşmeler yanlış uygulamayı açabilir: yalnızca güvenilir skorlar
+    // başlatılır, geri kalanı öneri olarak sunulur.
+    const strong = matches.filter((item) => (item.score ?? 0) >= 300);
+    if (!strong.length) {
       // "Valorant'ı aç" gibi oyun komutları launcher manifestlerinden çözülür.
       const game = this.findGame(query, 1)[0];
       if (game) return this.openGame(game.name);
+      const suggestions = matches.slice(0, 3).map((item) => item.name);
+      const hint = suggestions.length ? ` Bunu mu demek istedin: ${suggestions.join(", ")}?` : "";
       return {
         ok: false,
-        message: `“${query}” için Başlat menüsünde kısayol bulunamadı. Uygulamanın kurulu olduğundan emin ol.`,
+        message: `“${query}” için Başlat menüsünde güvenilir bir kısayol bulunamadı.${hint} Uygulamanın kurulu olduğundan emin ol.`,
       };
     }
-    const target = matches[0];
+    const target = strong[0];
     try {
       const error = await shellOpen(target.path);
       if (error) return { ok: false, message: `${target.name} başlatılamadı: ${error}` };

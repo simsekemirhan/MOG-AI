@@ -514,8 +514,13 @@ export function MogProvider({ children }: { children: ReactNode }) {
       autoStartAttemptedRef.current = false;
       return;
     }
-    if (!voice.supported || voice.listening || autoStartAttemptedRef.current) return;
+    if (voice.listening || autoStartAttemptedRef.current) return;
     autoStartAttemptedRef.current = true;
+    if (!voice.supported) {
+      // Sessiz kalmak yerine tek seferlik yönlendirme göster.
+      notify("Sesli sohbet için Ayarlar → Ses ve mikrofon bölümünden konuşma tanıma motorunu seç.", "info");
+      return;
+    }
     const timer = window.setTimeout(() => {
       void voice.startListening();
     }, 900);
@@ -678,7 +683,11 @@ export function MogProvider({ children }: { children: ReactNode }) {
   };
 
   const openInstalledApp = async (name: string): Promise<BridgeResult> => {
-    const clean = name.trim();
+    // "spotifyı" / "spotify'ı" gibi ekli tanımaları uygulama adına indirger.
+    const clean = name
+      .trim()
+      .replace(/['’][\p{L}]+$/u, "")
+      .replace(/\s+/g, " ");
     if (!clean) return { ok: false, message: "Uygulama adı boş." };
     if (!window.mogAPI?.openAppByName) {
       return { ok: false, message: "Kurulu uygulamaları adıyla açmak için MOG masaüstü uygulaması gerekir." };
@@ -690,7 +699,22 @@ export function MogProvider({ children }: { children: ReactNode }) {
         result.name ?? clean,
         result.ok ? "ok" : "error"
       );
-      return { ok: Boolean(result.ok), message: result.message ?? (result.ok ? `${clean} başlatıldı.` : `${clean} bulunamadı.`) };
+      if (result.ok) {
+        return { ok: true, message: result.message ?? `${result.name ?? clean} başlatıldı.` };
+      }
+      // "Bulamadım" demeden önce kurulu uygulamalardan öneri topla.
+      let suggestions: string[] = [];
+      try {
+        const listed = await window.mogAPI.listInstalledApps?.(clean);
+        suggestions = (listed?.apps ?? []).slice(0, 3).map((app) => app.name);
+      } catch {
+        suggestions = [];
+      }
+      const hint = suggestions.length ? ` Bunu mu demek istedin: ${suggestions.join(", ")}?` : "";
+      return {
+        ok: false,
+        message: `${result.message ?? `${clean} bulunamadı.`}${hint}`,
+      };
     } catch {
       return { ok: false, message: `${clean} için masaüstü köprüsü yanıt vermedi.` };
     }
@@ -713,6 +737,18 @@ export function MogProvider({ children }: { children: ReactNode }) {
           if (byName.ok) {
             pushActivity("Uygulama başlatıldı", byName.name ?? app.name, "ok");
             return { ok: true, message: byName.message ?? `${app.name} başlatıldı.` };
+          }
+        }
+        // Yerel kurulum bulunamadıysa kullanıcıyı boşta bırakma: web sürümü
+        // gerçekten açıldıysa bunu dürüstçe belirt.
+        if (app.webUrl) {
+          const web = await openUrl(app.webUrl, `${app.name} web`);
+          if (web.ok) {
+            pushActivity("Yerel uygulama yok; web sürümü açıldı", app.name, "warn");
+            return {
+              ok: true,
+              message: `${app.name} yerel kurulumu bulunamadı, web sürümünü açtım.`,
+            };
           }
         }
         pushActivity("Uygulama başlatılamadı", app.name, "error");
@@ -1537,7 +1573,30 @@ export function MogProvider({ children }: { children: ReactNode }) {
     setThinking(true);
     const streamId = uid();
     setChat((prev) => [...prev, { id: streamId, role: "assistant", content: "", at: Date.now() }]);
+    /* Son gerçek sistem işlemleri modele bağlam olarak verilir: MOG "az önce
+     * Spotify'ı açtım" gibi bir cümleyi ancak gerçekten olduysa söyler. */
+    const recentActions = activity
+      .filter((item) => item.status !== "info")
+      // Sohbet/telemetri satırları değil, yalnızca gerçek bilgisayar işlemleri.
+      .filter((item) => !/(yanıtı|araştırma tamamlandı|indeks yenilendi|hafıza temizlendi|uyandırma)/i.test(item.label))
+      .slice(0, 3)
+      .reverse()
+      .map((item) => `- ${item.label}${item.detail ? `: ${item.detail}` : ""}`)
+      .join("\n");
     let spokenBuffer = "";
+    /* Görsel metin ~60 ms'de bir güncellenir: her token için tüm arayüzü
+     * yeniden çizmek yerine akış akıcı kalır. Seslendirme yine anlık ilerler. */
+    let pendingFull = "";
+    let chatFlushTimer = 0;
+    const scheduleChatFlush = (full: string) => {
+      pendingFull = full;
+      if (chatFlushTimer) return;
+      chatFlushTimer = window.setTimeout(() => {
+        chatFlushTimer = 0;
+        const text = pendingFull;
+        setChat((prev) => prev.map((m) => (m.id === streamId ? { ...m, content: text } : m)));
+      }, 60);
+    };
     // Long sentences are cut at natural punctuation so the first audio chunk
     // starts playing before the whole paragraph is ready.
     const pushSpeech = (text: string) => {
@@ -1574,10 +1633,14 @@ export function MogProvider({ children }: { children: ReactNode }) {
     try {
       const result = await streamChatCompletion(settings, history, nextMemories, {
         onDelta: (delta, full) => {
-          setChat((prev) => prev.map((m) => (m.id === streamId ? { ...m, content: full } : m)));
+          scheduleChatFlush(full);
           flushCompleteSentences(delta);
         },
-      });
+      }, recentActions);
+      if (chatFlushTimer) {
+        window.clearTimeout(chatFlushTimer);
+        chatFlushTimer = 0;
+      }
       setChat((prev) => prev.map((m) => (m.id === streamId ? { ...m, content: result.content } : m)));
       flushCompleteSentences("", true);
       reportConnection(true);
@@ -1587,6 +1650,10 @@ export function MogProvider({ children }: { children: ReactNode }) {
         "ok"
       );
     } catch (error) {
+      if (chatFlushTimer) {
+        window.clearTimeout(chatFlushTimer);
+        chatFlushTimer = 0;
+      }
       const message =
         error instanceof AIClientError
           ? error.userMessage

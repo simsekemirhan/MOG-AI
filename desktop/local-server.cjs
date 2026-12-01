@@ -20,9 +20,9 @@ const APPS = {
   discord: { name: "Discord", paths: [`${process.env.LOCALAPPDATA}\\Discord\\Update.exe`], args: ["--processStart", "Discord.exe"] },
   steam: { name: "Steam", paths: [`${process.env.ProgramFiles}\\Steam\\steam.exe`, `${process.env["ProgramFiles(x86)"]}\\Steam\\steam.exe`], args: [] },
   valorant: { name: "Valorant", paths: [`${process.env.ProgramFiles}\\Riot Games\\Riot Client\\RiotClientServices.exe`], args: ["--launch-product=valorant", "--launch-patchline=live"] },
-  spotify: { name: "Spotify", paths: [`${process.env.LOCALAPPDATA}\\Microsoft\\WindowsApps\\Spotify.exe`, `${process.env.LOCALAPPDATA}\\Spotify\\Spotify.exe`], args: [] },
+  spotify: { name: "Spotify", paths: [`${process.env.LOCALAPPDATA}\\Microsoft\\WindowsApps\\Spotify.exe`, `${process.env.LOCALAPPDATA}\\Spotify\\Spotify.exe`, process.env.APPDATA ? `${process.env.APPDATA}\\Spotify\\Spotify.exe` : ""], args: [] },
   vscode: { name: "VS Code", paths: [`${process.env.LOCALAPPDATA}\\Programs\\Microsoft VS Code\\Code.exe`, `${process.env.ProgramFiles}\\Microsoft VS Code\\Code.exe`], args: [] },
-  chrome: { name: "Chrome", paths: [`${process.env.ProgramFiles}\\Google\\Chrome\\Application\\chrome.exe`, `${process.env["ProgramFiles(x86)"]}\\Microsoft\\Edge\\Application\\msedge.exe`], args: [] },
+  chrome: { name: "Chrome", paths: [`${process.env.ProgramFiles}\\Google\\Chrome\\Application\\chrome.exe`, `${process.env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe`, `${process.env["ProgramFiles(x86)"]}\\Microsoft\\Edge\\Application\\msedge.exe`], args: [] },
   explorer: { name: "Dosya Gezgini", paths: [`${process.env.WINDIR}\\explorer.exe`], args: [] },
   calculator: { name: "Hesap Makinesi", paths: [`${process.env.WINDIR}\\System32\\calc.exe`], args: [] },
 };

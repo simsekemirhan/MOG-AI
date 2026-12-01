@@ -689,6 +689,7 @@ const ALLOWED_APPS = {
       `${localAppData}\\Microsoft\\WindowsApps\\Spotify.exe`,
       `${programFiles}\\WindowsApps\\Spotify.exe`,
       `${localAppData}\\Spotify\\Spotify.exe`,
+      process.env.APPDATA ? `${process.env.APPDATA}\\Spotify\\Spotify.exe` : "",
     ],
     args: [],
   },
@@ -705,6 +706,7 @@ const ALLOWED_APPS = {
     candidates: [
       `${programFiles}\\Google\\Chrome\\Application\\chrome.exe`,
       `${programFilesX86}\\Google\\Chrome\\Application\\chrome.exe`,
+      `${localAppData}\\Google\\Chrome\\Application\\chrome.exe`,
       `${programFilesX86}\\Microsoft\\Edge\\Application\\msedge.exe`,
     ],
     args: [],

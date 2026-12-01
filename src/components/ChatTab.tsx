@@ -125,6 +125,11 @@ export function ChatTab() {
                 <span className="text-zinc-300">“{settings.wakeWord.toUpperCase()}”</span> de, doğal sohbete devam et.
                 Yaz veya konuş.
               </p>
+              {voice.hint && voice.listening && !voice.sessionActive ? (
+                <p className="mx-auto mt-2 max-w-[290px] rounded-lg border border-mog-500/20 bg-mog-500/[0.055] px-2.5 py-1.5 text-[10px] leading-relaxed text-mog-200/80">
+                  {voice.hint}
+                </p>
+              ) : null}
             </div>
 
             {!online ? (

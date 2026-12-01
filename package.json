@@ -11,6 +11,7 @@
     "start": "node server/web-server.mjs",
     "build": "vite build",
     "preview": "vite preview",
+    "test:intent": "node scripts/run-intent-test.cjs",
     "build:win": "npm run build && cd desktop && npm install && npm run dist:win"
   },
   "dependencies": {

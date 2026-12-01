@@ -62,6 +62,7 @@ yarn-error.log*
 coverage/
 temp/
 tmp/
+scripts/.intent-test.mjs
 *.tmp
 *.bak
 

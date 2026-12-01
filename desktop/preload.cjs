@@ -9,6 +9,7 @@ const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args);
 contextBridge.exposeInMainWorld("mogAPI", {
   version: "3.3.0",
   isDesktop: true,
+  transport: "electron",
 
   // validated desktop actions
   openApp: (appId) => invoke("mog:open-app", String(appId)),

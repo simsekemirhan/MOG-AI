@@ -794,10 +794,13 @@ export function SettingsTab() {
                         sttBaseUrl: base || settings.sttBaseUrl,
                         sttModel: known ? "whisper-1" : settings.sttModel,
                         sttApiKey: settings.apiKey || settings.sttApiKey,
+                        // Kullanıcı bu düğmeye bastığında ses gönderimine açıkça
+                        // izin vermiş olur; aksi halde motor "hazır değil" kalırdı.
+                        sttConsent: Boolean(settings.apiKey || settings.sttApiKey) || settings.sttConsent,
                       });
                       notify(
                         known
-                          ? "Sağlayıcı adresi ve anahtarı konuşma motoruna kopyalandı."
+                          ? "Sağlayıcı adresi ve anahtarı konuşma motoruna kopyalandı; ses gönderimi açıldı."
                           : "AI sağlayıcı adresi kopyalandı; ses modeli sunucuda yoksa modeli elle değiştir.",
                         "info"
                       );

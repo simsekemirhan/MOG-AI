@@ -70,7 +70,7 @@ const FORBIDDEN_HEADERS = new Set([
   "accept-encoding",
 ]);
 
-function buildSystemPrompt(settings: Settings, memories: MemoryItem[]): string {
+function buildSystemPrompt(settings: Settings, memories: MemoryItem[], extraContext = ""): string {
   const memoryBlock = memories.length
     ? memories
         .slice(0, 18)
@@ -93,16 +93,17 @@ Kurallar:
 - Kısa ve doğal konuş. Sesli okunacağını varsay; genelde 2–5 cümle yeterli. Kullanıcı ayrıntı isterse derinleş.
 - Gereksiz başlık, tablo, emoji ve madde işaretlerinden kaçın; teknik içerikte kod veya liste kullanabilirsin.
 - Bilmediğin veya emin olmadığın bilgiyi uydurma. Güncel veri gerekiyorsa kullanıcıyı Araştırma modülüne yönlendir.
-- Bilgisayar eylemleri (uygulama açma, ses değiştirme, dosya açma) MOG'un izinli yerel komut motoru tarafından yürütülür. Yanıtınla eylem gerçekleştirdiğini iddia etme; sonuç kullanıcıya sistem tarafından gösterilir.
+- Bilgisayar eylemleri (uygulama açma, ses değiştirme, dosya açma, klasör oluşturma) MOG'un izinli yerel komut motoru tarafından yürütülür. Yanıtınla eylem gerçekleştirdiğini iddia etme; sonuç kullanıcıya sistem tarafından gösterilir. Bir eylemi zaten yaptıysan "yaptım" deme; "az önce açtım" gibi bir bilgi yalnızca aşağıdaki yerel işlem kaydında varsa doğrudur.
 - API anahtarları, parolalar veya gizli bilgiler istenirse bunları isteme ve ifşa etme.
 - Araştırma istenirse yalnızca verilen kaynaklara dayan, kaynak uydurma ve yanıtın sonunda kaynakları kısaca an.
 - Türkçe konuşurken doğal, akıcı ve yazım kurallarına uygun ol. Kalıpları her yanıtta tekrarlama.
+- Kullanıcı bir bilgisayar işlemi isterse ve yerel motor eşleşmediyse, yapamadığını açıkça söyle ve doğru komut cümlesini öner. Desteklenen doğal komutlar: "Spotify'ı aç", "Google'ı aç", "Discord'u başlat", "rapor.pdf dosyasını aç", "bütçe klasörünü aç", "indeksi tara", "tüm diskleri tara", "sesi 40 yap", "yedekler klasörü oluştur", "Notepad++ kur", "kuantum bilgisayarları araştır", "mikrofonu kapat", "uyu".
 
 Kullanıcı hakkında hatırladıkların (yalnızca ilgiliyse kullan):
-${memoryBlock}`;
+${memoryBlock}${extraContext ? `\n\nSon yerel işlemler (gerçek, sistem kaydı):\n${extraContext}` : ""}`;
 }
 
-function toWire(messages: ChatMessage[], limit = 16): WireMessage[] {
+function toWire(messages: ChatMessage[], limit = 24): WireMessage[] {
   return messages
     .filter((m) => !m.error && m.content.trim() && m.action !== "welcome")
     .slice(-limit)
@@ -607,10 +608,11 @@ export async function streamChatCompletion(
   settings: Settings,
   messages: ChatMessage[],
   memories: MemoryItem[],
-  callbacks: StreamCallbacks = {}
+  callbacks: StreamCallbacks = {},
+  extraContext = ""
 ): Promise<StreamResult> {
   const wire: WireMessage[] = [
-    { role: "system", content: buildSystemPrompt(settings, memories) },
+    { role: "system", content: buildSystemPrompt(settings, memories, extraContext) },
     ...toWire(messages),
   ];
   return requestStream(settings, wire, 900, callbacks);

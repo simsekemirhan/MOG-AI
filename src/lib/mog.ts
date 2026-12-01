@@ -490,7 +490,7 @@ export const APP_CATALOG: AppDefinition[] = [
   {
     id: "discord",
     name: "Discord",
-    aliases: ["discord"],
+    aliases: ["discord", "diskor", "diskord", "diskort"],
     process: "Discord.exe",
     webUrl: "https://discord.com/app",
     category: "İletişim",
@@ -501,7 +501,7 @@ export const APP_CATALOG: AppDefinition[] = [
   {
     id: "steam",
     name: "Steam",
-    aliases: ["steam"],
+    aliases: ["steam", "istim", "stim"],
     process: "steam.exe",
     webUrl: "https://store.steampowered.com",
     category: "Oyun",
@@ -524,7 +524,7 @@ export const APP_CATALOG: AppDefinition[] = [
   {
     id: "spotify",
     name: "Spotify",
-    aliases: ["spotify", "müzik"],
+    aliases: ["spotify", "spotifi", "spotifay", "spotfy", "müzik"],
     process: "Spotify.exe",
     webUrl: "https://open.spotify.com",
     category: "Müzik",
@@ -547,7 +547,7 @@ export const APP_CATALOG: AppDefinition[] = [
   {
     id: "chrome",
     name: "Chrome",
-    aliases: ["chrome", "tarayıcı", "browser"],
+    aliases: ["chrome", "krom", "tarayıcı", "browser"],
     process: "chrome.exe",
     webUrl: "https://www.google.com",
     category: "İnternet",
@@ -581,13 +581,18 @@ export const APP_CATALOG: AppDefinition[] = [
 
 export const WEB_SITES: Record<string, string> = {
   youtube: "https://www.youtube.com",
+  // Türkçe konuşma tanımanın sık ürettiği yazımlar
+  yutub: "https://www.youtube.com",
+  yutup: "https://www.youtube.com",
   google: "https://www.google.com",
   gmail: "https://mail.google.com",
   github: "https://github.com",
   instagram: "https://www.instagram.com",
+  instegram: "https://www.instagram.com",
   netflix: "https://www.netflix.com",
   whatsapp: "https://web.whatsapp.com",
   "whatsapp web": "https://web.whatsapp.com",
+  vatsap: "https://web.whatsapp.com",
   twitter: "https://x.com",
   haberler: "https://www.google.com/search?q=son+dakika+haberler",
 };
@@ -918,14 +923,179 @@ function helpAnswer(ctx: LocalContext): string {
   ].join("\n");
 }
 
-export function matchLocalIntent(raw: string, ctx: LocalContext): LocalIntent | null {
-  const text = raw.trim();
-  const lower = trLower(text);
+/* ------------------------------------------------------------------ */
+/* Word-accurate Turkish command matching                             */
+/* ------------------------------------------------------------------ */
+
+/* Turkish letters are word characters, so `\b` and `includes()` are both
+ * unsafe here: "aç" lives inside "açıklama", "kıs" inside "kısa", "ram"
+ * inside "program" and "yap" inside "yapmalıyım". Every check below works on
+ * whole words, plus an optional glued Turkish suffix that speech recognition
+ * produces when it drops the apostrophe ("spotify'ı" → "spotifyı"). */
+const WORD = "\\p{L}\\p{N}";
+
+function escapePattern(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Whole-word match on normalized text. */
+export function hasWord(text: string, word: string): boolean {
+  const clean = normalizeSpeech(word);
+  if (!clean) return false;
+  const body = escapePattern(clean).replace(/\s+/g, "\\s+");
+  return new RegExp(`(^|[^${WORD}])${body}(?![${WORD}])`, "u").test(text);
+}
+
+/** Whole-word match that also tolerates a glued Turkish suffix. */
+export function hasTurkishWord(text: string, word: string): boolean {
+  const clean = normalizeSpeech(word);
+  if (!clean) return false;
+  if (hasWord(text, clean)) return true;
+  const parts = clean.split(" ");
+  const escaped = parts.map(escapePattern);
+  if (parts.length > 1) {
+    // Çok sözcüklü adlarda ek son sözcüğe gelir: "hesap makinesini".
+    const head = escaped.slice(0, -1).join("\\s+");
+    const tail = escaped[escaped.length - 1];
+    return new RegExp(`(^|[^${WORD}])${head}\\s+${tail}[a-zçğıöşü]{0,4}(?![${WORD}])`, "u").test(text);
+  }
+  if (clean.length < 4) return false;
+  return new RegExp(`(^|[^${WORD}])${escaped[0]}[a-zçğıöşü]{1,4}(?![${WORD}])`, "u").test(text);
+}
+
+export function wordCount(text: string): number {
+  const clean = normalizeSpeech(text);
+  return clean ? clean.split(" ").length : 0;
+}
+
+const OPEN_VERBS = [
+  "aç",
+  "ac",
+  "açar mısın",
+  "açar misin",
+  "açarmısın",
+  "açsana",
+  "acsana",
+  "açabilir misin",
+  "başlat",
+  "baslat",
+  "başlatır mısın",
+  "başlatabilir misin",
+  "çalıştır",
+  "calistir",
+  "çalıştırır mısın",
+  "gir",
+  "open",
+  "launch",
+  "start",
+];
+
+/* "açma", "başlatma", "kapat" gibi ifadeler komut değildir. */
+const NEGATED_OPEN = ["açma", "acma", "açmayın", "başlatma", "baslatma", "başlatmayın", "çalıştırma", "calistirma", "kapat", "kapatır mısın"];
+
+/* Bunlar uygulama adı değil: "ışıkları aç" / "pencereyi aç" sohbet olarak kalır. */
+const GENERIC_OPEN_TARGETS = [
+  "mikrofon",
+  "mikrofonu",
+  "kendini",
+  "ses",
+  "sesi",
+  "dosya",
+  "dosyayı",
+  "klasör",
+  "klasörü",
+  "uygulama",
+  "uygulamayı",
+  "program",
+  "programı",
+  "indeks",
+  "indeksi",
+  "panel",
+  "pencere",
+  "pencereyi",
+  "link",
+  "site",
+  "internet",
+  "sohbet",
+  "sohbeti",
+  "hafıza",
+  "hafızayı",
+  "araştırma",
+  "cpu",
+  "ram",
+  "bellek",
+  "disk",
+  "ekran",
+  "kamera",
+  "ışık",
+  "ışıkları",
+  "kapı",
+  "kapıyı",
+  "gözlerini",
+  "ağzını",
+];
+
+function hasOpenVerb(text: string): boolean {
+  if (NEGATED_OPEN.some((word) => hasTurkishWord(text, word))) return false;
+  return OPEN_VERBS.some((verb) => hasWord(text, verb));
+}
+
+/** "Spotify'ı nasıl açarım?" bir sorudur, komut değildir. */
+function isKnowledgeQuestion(text: string, raw: string): boolean {
+  if (/(mısın|misin|musun|müsün|mısınız|misiniz)/u.test(text)) return false;
+  if (/(nasıl|nasil|neden|niçin|nicin|ne zaman|hangi)/u.test(text)) return true;
+  return raw.includes("?");
+}
+
+export interface OpenTargetMatch {
+  app?: AppDefinition;
+  site?: string;
+  url?: string;
+}
+
+/** Katalogdaki izinli uygulamalar ve bilinen siteler. */
+export function findOpenTarget(text: string): OpenTargetMatch | null {
+  for (const app of APP_CATALOG) {
+    if (app.aliases.some((alias) => hasTurkishWord(text, alias))) return { app };
+  }
+  const sites = Object.keys(WEB_SITES).sort((a, b) => b.length - a.length);
+  for (const site of sites) {
+    if (hasTurkishWord(text, site)) return { site: SITE_LABELS[site] ?? site, url: WEB_SITES[site] };
+  }
+  return null;
+}
+
+/* Kullanıcıya ve seslendirmeye gösterilecek düzgün site adları. */
+const SITE_LABELS: Record<string, string> = {
+  youtube: "YouTube",
+  yutub: "YouTube",
+  yutup: "YouTube",
+  google: "Google",
+  gmail: "Gmail",
+  github: "GitHub",
+  instagram: "Instagram",
+  instegram: "Instagram",
+  netflix: "Netflix",
+  whatsapp: "WhatsApp",
+  "whatsapp web": "WhatsApp Web",
+  vatsap: "WhatsApp",
+  twitter: "X",
+  haberler: "Haberler",
+};
+
+export function matchLocalIntent(rawInput: string, ctx: LocalContext): LocalIntent | null {
+  const original = rawInput.trim();
+  if (!original) return null;
   const tr = ctx.language === "tr-TR";
-  const wake = detectWakeCommand(text, "mog");
+  const wake = detectWakeCommand(original, "mog");
   if (wake.matched && !wake.command) {
     return { reply: tr ? "Buradayım. Dinliyorum — ne üzerine çalışıyoruz?" : "I'm here. Listening — what are we working on?" };
   }
+  /* Yazılı girdi uyandırma sözcüğünü içerebilir ("MOG, saat kaç"): komut
+   * kalıpları gerçek isteği görsün diye önce ayırıyoruz. */
+  const text = wake.matched && wake.command ? wake.command : original;
+  const lower = trLower(text);
+  const normalized = normalizeSpeech(text);
   if (/(kendini kapat|kendini tamamen kapat|mikrofonu (tamamen )?kapat|mikrofonu kes|kendini sustur|dinlemeyi tamamen kapat|mikrofonu devre dışı bırak|turn (yourself|the mic) off|mute (yourself|the mic))/i.test(lower)) {
     return {
       reply: tr
@@ -942,45 +1112,120 @@ export function matchLocalIntent(raw: string, ctx: LocalContext): LocalIntent | 
       action: { kind: "mic-on" },
     };
   }
-  if (/(uyu|uyku moduna geç|sessiz ol|dinlemeyi bırak|\bsleep\b|stop listening)/i.test(lower)) {
+  if (
+    hasTurkishWord(normalized, "uyku moduna") ||
+    hasTurkishWord(normalized, "sessiz ol") ||
+    hasTurkishWord(normalized, "dinlemeyi bırak") ||
+    hasWord(normalized, "uyu") ||
+    hasWord(normalized, "sleep") ||
+    hasWord(normalized, "stop listening")
+  ) {
     return {
       reply: tr ? "Dinlemeyi bırakıyorum. Beni tekrar **MOG** diyerek uyandırabilirsin." : "I'll stop listening. Say **MOG** whenever you need me.",
       action: { kind: "sleep" },
     };
   }
-  if (/(sen kimsin|kendini tanıt|adın ne|who are you|what are you)/i.test(lower)) {
+  if (
+    hasTurkishWord(normalized, "sen kimsin") ||
+    hasTurkishWord(normalized, "kendini tanıt") ||
+    hasTurkishWord(normalized, "adın ne") ||
+    hasWord(normalized, "who are you") ||
+    hasWord(normalized, "what are you")
+  ) {
     return {
       reply: tr
         ? "Ben **MOG** — bu bilgisayarda çalışan kişisel yapay zekâ asistanın. Sakin ve doğal konuşurum; sesli sohbet eder, kaynaklı araştırma yapar, izin verdiğin dosya ve uygulamalara erişirim."
         : "I'm **MOG**, your personal AI running on this machine. I talk naturally, research with real sources and only touch files and apps you allow.",
     };
   }
-  if (/(ne yapabilirsin|neler yapabilirsin|yetenekler|yardım|yardim|help|capabilities)/i.test(lower)) {
+  /* Yardım yalnızca kısa ve doğrudan bir istekse devreye girer; "bana e-posta
+   * yazmamda yardım et" gibi gerçek sohbet yapay zekâya bırakılır. */
+  const helpWords = [
+    "ne yapabilirsin",
+    "neler yapabilirsin",
+    "yeteneklerin",
+    "yetenekler",
+    "yardım",
+    "yardim",
+    "help",
+    "komutlar",
+    "komut listesi",
+  ];
+  if (wordCount(normalized) <= 5 && helpWords.some((word) => hasTurkishWord(normalized, word))) {
     return { reply: helpAnswer(ctx) };
   }
-  if (/(saat kaç|saat kac|saati söyle|time is it|what time)/i.test(lower)) return { reply: timeAnswer(ctx.language) };
-  if (/(bugün günlerden|tarih ne|hangi gün|today's date|what date|what day)/i.test(lower)) return { reply: dateAnswer(ctx.language) };
-  if (/(cpu|ram|sistem durumu|sistem bilgisi|bellek kullan|disk kullan|system status|memory usage|system info)/i.test(lower)) {
+  if (
+    hasTurkishWord(normalized, "saat kaç") ||
+    hasTurkishWord(normalized, "saat kac") ||
+    hasTurkishWord(normalized, "saati söyle") ||
+    hasWord(normalized, "what time") ||
+    hasWord(normalized, "time is it")
+  ) {
+    return { reply: timeAnswer(ctx.language) };
+  }
+  if (
+    hasTurkishWord(normalized, "bugün günlerden") ||
+    hasTurkishWord(normalized, "tarih ne") ||
+    hasTurkishWord(normalized, "hangi gün") ||
+    hasWord(normalized, "today's date") ||
+    hasWord(normalized, "what date") ||
+    hasWord(normalized, "what day")
+  ) {
+    return { reply: dateAnswer(ctx.language) };
+  }
+  if (
+    hasWord(normalized, "cpu") ||
+    hasWord(normalized, "ram") ||
+    hasWord(normalized, "işlemci") ||
+    hasTurkishWord(normalized, "sistem durumu") ||
+    hasTurkishWord(normalized, "sistem bilgisi") ||
+    hasTurkishWord(normalized, "bellek kullanımı") ||
+    hasTurkishWord(normalized, "disk kullanımı") ||
+    hasWord(normalized, "system status") ||
+    hasWord(normalized, "system info") ||
+    hasWord(normalized, "memory usage")
+  ) {
     return { reply: systemAnswer(ctx) };
   }
-  if (/(hafızan|hafizan|beni hatırlıyor|ne hatırlıyorsun|memory status)/i.test(lower)) {
+  if (
+    hasTurkishWord(normalized, "hafızan") ||
+    hasTurkishWord(normalized, "hafızanda") ||
+    hasTurkishWord(normalized, "beni hatırlıyor") ||
+    hasTurkishWord(normalized, "ne hatırlıyorsun") ||
+    hasWord(normalized, "memory status")
+  ) {
     return {
       reply: tr
         ? `Hafızada **${ctx.memoryCount}** kayıt var. Bunları Hafıza modülünde görebilir, düzenleyebilir veya silebilirsin. Ses kayıtları varsayılan olarak tutulmaz.`
         : `I hold **${ctx.memoryCount}** saved memories. Review or delete them in the Memory module.`,
     };
   }
-  if (/(teşekkür|tesekkur|sağ ol|thanks|thank you)/i.test(lower)) {
+  if (
+    wordCount(normalized) <= 4 &&
+    (hasTurkishWord(normalized, "teşekkür") ||
+      hasTurkishWord(normalized, "teşekkürler") ||
+      hasWord(normalized, "sağ ol") ||
+      hasWord(normalized, "sağol") ||
+      hasWord(normalized, "thanks") ||
+      hasWord(normalized, "thank you"))
+  ) {
     return { reply: tr ? "Ne demek — her zaman." : "Anytime. That's what I'm here for." };
   }
 
-  const volumeMatch = lower.match(/(?:ses(?:i| seviyesini)?|volume).{0,24}?(\d{1,3})/);
-  if (/(ses seviyesi|sesi|volume)/.test(lower) && /(artır|azalt|kıs|yükselt|ayarla|yap|set|increase|decrease)/.test(lower)) {
-    const level = volumeMatch
-      ? Math.max(0, Math.min(100, Number(volumeMatch[1])))
-      : lower.includes("artır") || lower.includes("increase")
-        ? 70
-        : 35;
+  /* Ses seviyesi: yalnızca açık bir komut cümlesinde çalışır. */
+  const volumeMention =
+    hasTurkishWord(normalized, "ses seviyesi") || hasTurkishWord(normalized, "sesi") || hasWord(normalized, "ses") || hasWord(normalized, "volume");
+  const volumeVerb = ["artır", "arttır", "yükselt", "azalt", "kıs", "düşür", "ayarla", "yap", "set", "increase", "decrease"].some(
+    (word) => hasWord(normalized, word)
+  );
+  const volumeUp = hasWord(normalized, "sesi aç") || (hasWord(normalized, "ses") && hasWord(normalized, "aç"));
+  if (volumeMention && (volumeVerb || volumeUp) && wordCount(normalized) <= 9) {
+    const numberMatch = normalized.match(/(\d{1,3})/);
+    const wantsUp = ["artır", "arttır", "yükselt", "increase"].some((word) => hasWord(normalized, word));
+    const level = Math.max(
+      0,
+      Math.min(100, numberMatch ? Number(numberMatch[1]) : volumeUp || wantsUp ? 70 : 35)
+    );
     return {
       reply: tr ? `Ses seviyesini **%${level}** yapmak istiyorum. Bu işlem onay gerektirir.` : `I'd like to set the volume to **${level}%**. This needs your approval.`,
       action: { kind: "volume", level },
@@ -988,15 +1233,31 @@ export function matchLocalIntent(raw: string, ctx: LocalContext): LocalIntent | 
   }
 
   const urlMatch = text.match(/https?:\/\/[^\s]+/i);
-  if (urlMatch && /(aç|açar|git|ziyaret|open|launch|go to)/i.test(lower)) {
+  if (
+    urlMatch &&
+    (hasOpenVerb(normalized) || hasTurkishWord(normalized, "git") || hasTurkishWord(normalized, "ziyaret") || hasWord(normalized, "go to"))
+  ) {
     return { reply: tr ? `**${urlMatch[0]}** adresini açıyorum.` : `Opening **${urlMatch[0]}**.`, action: { kind: "open-url", url: urlMatch[0], label: urlMatch[0] } };
   }
   const pathMatch = text.match(/(?:[A-Za-z]:\\[^\n]+|~\/[^\n]+)/);
-  if (pathMatch && /(aç|open|göster)/i.test(lower)) {
+  if (pathMatch && (hasOpenVerb(normalized) || hasTurkishWord(normalized, "göster"))) {
     return { reply: tr ? "Klasörü onayına sunuyorum." : "Submitting the folder for approval.", action: { kind: "open-path", path: pathMatch[0].trim() } };
   }
 
-  if (/(tüm (?:disk|sürücü)|bütün (?:disk|sürücü)|bilgisayarımı tamamen|tüm bilgisayarı|bütün bilgisayarı|all drives|whole (?:computer|pc))/i.test(lower)) {
+  if (
+    hasTurkishWord(normalized, "tüm diskleri") ||
+    hasTurkishWord(normalized, "tüm disk") ||
+    hasTurkishWord(normalized, "bütün diskleri") ||
+    hasTurkishWord(normalized, "bütün disk") ||
+    hasTurkishWord(normalized, "tüm sürücüleri") ||
+    hasTurkishWord(normalized, "bütün sürücüleri") ||
+    hasTurkishWord(normalized, "tüm bilgisayarı") ||
+    hasTurkishWord(normalized, "bütün bilgisayarı") ||
+    hasTurkishWord(normalized, "bilgisayarımı tamamen") ||
+    hasWord(normalized, "all drives") ||
+    hasWord(normalized, "whole computer") ||
+    hasWord(normalized, "whole pc")
+  ) {
     return {
       reply: tr
         ? ctx.bridge
@@ -1007,7 +1268,16 @@ export function matchLocalIntent(raw: string, ctx: LocalContext): LocalIntent | 
     };
   }
 
-  if (/(indeksi tara|indeksi yenile|dosyalarımı tara|bilgisayarı tara|yeniden tara|scan (my )?(files|index))/i.test(lower)) {
+  if (
+    hasTurkishWord(normalized, "indeksi tara") ||
+    hasTurkishWord(normalized, "indeksi yenile") ||
+    hasTurkishWord(normalized, "dosyalarımı tara") ||
+    hasTurkishWord(normalized, "bilgisayarı tara") ||
+    hasTurkishWord(normalized, "yeniden tara") ||
+    hasWord(normalized, "scan files") ||
+    hasWord(normalized, "scan index") ||
+    hasWord(normalized, "scan my files")
+  ) {
     return {
       reply: tr
         ? ctx.bridge
@@ -1153,15 +1423,20 @@ export function matchLocalIntent(raw: string, ctx: LocalContext): LocalIntent | 
     return { reply: tr ? `**${query}** için yerel indekste arıyorum.` : `Searching the local index for **${query}**.`, action: { kind: "file-search", query } };
   }
 
+  /* Katalogdaki uygulama/site adı geçiyorsa dosya indeksine değil, doğrudan
+   * uygulama açmaya yönlendirilir ("Spotify uygulamasını aç"). */
+  const openTarget = findOpenTarget(normalized);
+
   const openFileMatch = text.match(/(.+?)\s+(?:dosyasını|dosyasini|klasörünü|klasorunu|uygulamasını|uygulamasini)\s+(?:aç|bul|göster|open|find)/i);
-  if (openFileMatch && openFileMatch[1].trim().length > 1 && ctx.bridge) {
+  const openFileIsKnownApp = Boolean(openTarget) && Boolean(openFileMatch && /uygulama/i.test(openFileMatch[0]));
+  if (openFileMatch && openFileMatch[1].trim().length > 1 && ctx.bridge && !openFileIsKnownApp) {
     const kind = /klasör|klasor/i.test(text) ? "folder:" : /uygulama/i.test(text) ? "app:" : "";
     const query = openFileMatch[1].replace(/^(?:benim|beni|bana|the|my)\s+/i, "").replace(/[?.!]+$/, "").trim();
     return { reply: tr ? "Yerel indekste arıyorum." : "Searching the local index.", action: { kind: "file-open", query: `${kind}${query}` } };
   }
 
   const whereMatch = text.match(/^(.{2,80}?)\s+(?:nerede|hangi klasörde|where is)/i);
-  if (whereMatch && ctx.bridge) {
+  if (whereMatch && ctx.bridge && wordCount(normalized) <= 7) {
     return { reply: tr ? "Yerel indekste bakıyorum." : "Checking the local index.", action: { kind: "file-search", query: whereMatch[1].trim() } };
   }
 
@@ -1174,36 +1449,41 @@ export function matchLocalIntent(raw: string, ctx: LocalContext): LocalIntent | 
     }
   }
 
-  if (/(aç|başlat|çalıştır|open|launch|start)/i.test(lower)) {
-    for (const app of APP_CATALOG) {
-      if (app.aliases.some((alias) => lower.includes(alias))) {
-        return { reply: tr ? `**${app.name}** başlatılıyor.` : `Launching **${app.name}**.`, action: { kind: "open-app", app } };
-      }
+  if (hasOpenVerb(normalized) && !isKnowledgeQuestion(normalized, text)) {
+    if (openTarget?.app) {
+      return {
+        reply: tr ? `**${openTarget.app.name}** başlatılıyor.` : `Launching **${openTarget.app.name}**.`,
+        action: { kind: "open-app", app: openTarget.app },
+      };
     }
-    for (const [site, url] of Object.entries(WEB_SITES)) {
-      if (lower.includes(site) && !lower.includes("araştır")) {
-        return { reply: tr ? `**${site}** açılıyor.` : `Opening **${site}**.`, action: { kind: "open-url", url, label: site } };
-      }
+    if (openTarget?.url && openTarget.site) {
+      return {
+        reply: tr ? `**${openTarget.site}** açılıyor.` : `Opening **${openTarget.site}**.`,
+        action: { kind: "open-url", url: openTarget.url, label: openTarget.site },
+      };
     }
     // Installed applications MOG has not hard-coded: resolve through the
     // Start Menu shortcut index ("Photoshop'u aç", "Epic Games'i başlat").
-    if (ctx.bridge) {
+    if (ctx.bridge && wordCount(normalized) <= 7) {
       const named = text.match(
-        /^(.{2,60}?)(?:['’][\p{L}]+)?\s+(?:aç|açar|başlat|çalıştır|open|launch|start)(?:\s+(?:mısın|misin|musun|müsün|lütfen|please))?[.!?]*$/iu
+        /^([\p{L}\p{N}][\p{L}\p{N} .&_+'’-]{1,40}?)\s+(?:uygulamasını|uygulamasini|programını|programini|oyununu)?\s*(?:aç|ac|açsana|acsana|açar mısın|açar misin|açarmısın|açabilir misin|başlat|baslat|başlatır mısın|çalıştır|calistir|çalıştırır mısın|open|launch|start)(?:\s+(?:lütfen|lutfen|please))?[.!?]*$/iu
       );
-      const candidate = named?.[1]
-        ?.replace(/^(?:benim için|bana|lütfen|the|my|please)\s+/i, "")
+      const rawCandidate = named?.[1]
+        ?.replace(/^(?:benim için|benim icin|bana|lütfen|lutfen|please|the|my)\s+/i, "")
         .replace(/[?.!]+$/, "")
         .trim();
-      if (
-        candidate &&
-        !/^(mikrofon|mikrofonu|kendini|ses|sesi|dosya|dosyayı|klasör|klasörü|uygulama|indeks|panel|pencere|link|site|internet)$/i.test(candidate) &&
-        !Object.keys(WEB_SITES).includes(candidate.toLocaleLowerCase("tr-TR"))
-      ) {
-        return {
-          reply: tr ? `**${candidate}** uygulamasını bilgisayarında arıyorum.` : `Looking for **${candidate}** on this computer.`,
-          action: { kind: "app-open-name", name: candidate },
-        };
+      if (rawCandidate && rawCandidate.length >= 3) {
+        // Yalnızca kesme işaretiyle ayrılmış eki at: "photoshop'u" → "photoshop".
+        // Kesme olmadan gelen ekler ("blenderi") dizin aramasında tolere edilir.
+        const withoutSuffix = rawCandidate.replace(/['’][\p{L}]+$/u, "").trim();
+        const candidate = withoutSuffix.length >= 3 ? withoutSuffix : rawCandidate;
+        const generic = GENERIC_OPEN_TARGETS.some((word) => hasTurkishWord(candidate, word));
+        if (candidate.length >= 3 && !generic && !findOpenTarget(candidate)) {
+          return {
+            reply: tr ? `**${candidate}** uygulamasını bilgisayarında arıyorum.` : `Looking for **${candidate}** on this computer.`,
+            action: { kind: "app-open-name", name: candidate },
+          };
+        }
       }
     }
   }
